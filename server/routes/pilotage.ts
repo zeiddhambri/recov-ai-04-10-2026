@@ -11,9 +11,12 @@ const router = Router();
 // ==========================================
 router.get('/tableau-de-bord-global/summary', async (req, res) => {
   const { portfolio, portfolioL1, categoryL2, subCategoryL3, productL4, riskLevel, institution, branch } = req.query;
-  let dossiers = await scopedDossiers(req.auth?.institution || null);
+  const inst = req.auth?.institution || null;
+  let dossiers = await scopedDossiers(inst);
   const cases = db.getLitigationCases();
   const relances = db.getRelanceLogs();
+  const promises = db.getPromises().filter(p => !inst || (p.institution || '').trim().toLowerCase() === inst.trim().toLowerCase());
+  const visits = db.getFieldVisits().filter(v => !inst || (v.institution || '').trim().toLowerCase() === inst.trim().toLowerCase());
 
   // Apply risk filtering if present
   if (riskLevel && riskLevel !== 'All') {
@@ -82,8 +85,8 @@ router.get('/tableau-de-bord-global/summary', async (req, res) => {
       amountInRecovery: totalDossiers - totalRecovered,
       amountRecovered: totalRecovered,
       overdueActions: dossiers.filter(d => (Number(d.delay_days) || 0) > 30).length,
-      brokenPromises: 0,
-      fieldVisitsPlanned: 0
+      brokenPromises: promises.filter(p => p.status === 'broken').length,
+      fieldVisitsPlanned: visits.filter(v => v.status === 'planned').length
     },
     litigation: {
       totalCases: cases.length,

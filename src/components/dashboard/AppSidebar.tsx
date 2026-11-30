@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { toast } from '@/hooks/use-toast';
+import { api } from '@/services/api';
 
 interface SidebarSubItem {
   name: string;
@@ -60,11 +61,11 @@ const sidebarGroups: SidebarGroup[] = [
     items: [
       { name: 'Fiche Débiteur 360°', icon: Users, path: '/client-360' },
       { name: 'Dossiers de recouvrement', icon: FileText, path: '/dossiers' },
-      { name: 'Tâches du jour', icon: CheckSquare, path: '/relances', tab: 'tasks' },
+      { name: 'Tâches du jour', icon: CheckSquare, path: '/recouvrement/taches' },
       { name: 'Relances', icon: RefreshCw, path: '/relances' },
-      { name: 'Promesses de paiement', icon: Calendar, path: '/microfinance', tab: 'promises' },
-      { name: 'Visites terrain', icon: MapPin, path: '/microfinance', tab: 'visites' },
-      { name: 'Paiements récupérés', icon: CheckCircle2, path: '/dossiers', tab: 'payments' }
+      { name: 'Promesses de paiement', icon: Calendar, path: '/recouvrement/promesses' },
+      { name: 'Visites terrain', icon: MapPin, path: '/recouvrement/visites' },
+      { name: 'Paiements récupérés', icon: CheckCircle2, path: '/recouvrement/paiements' }
     ]
   },
   {
@@ -199,6 +200,30 @@ export default function AppSidebar() {
   const displayName = (user?.user_metadata as { full_name?: string } | undefined)?.full_name || user?.email || 'Utilisateur';
   const initial = (displayName[0] || 'U').toUpperCase();
 
+  const [paymentAlertCount, setPaymentAlertCount] = useState<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    const fetchSummary = async () => {
+      if (!user) return;
+      try {
+        const data = await api.recouvrement.getSummary();
+        if (active && typeof data?.pendingPaymentsAlertCount === 'number') {
+          setPaymentAlertCount(data.pendingPaymentsAlertCount);
+        }
+      } catch {
+        // silent
+      }
+    };
+    fetchSummary();
+    const handler = () => fetchSummary();
+    window.addEventListener('recovai:recouvrement-updated', handler);
+    return () => {
+      active = false;
+      window.removeEventListener('recovai:recouvrement-updated', handler);
+    };
+  }, [user, location.pathname]);
+
   return (
     <aside className="w-64 h-screen bg-navy text-white flex flex-col border-r border-white/5 fixed left-0 top-0 z-50">
       <div className="p-6 shrink-0">
@@ -254,13 +279,13 @@ export default function AppSidebar() {
                 onClick={() => toggleGroup(group.id)}
                 className={cn(
                   "w-full flex items-center justify-between px-4 py-2 rounded-xl text-xs font-bold transition-all group/btn",
-                  isActive 
-                    ? "text-sky bg-sky/5 font-extrabold border-l-2 border-sky rounded-l-none" 
-                    : "text-white/50 hover:text-white hover:bg-white/5"
+                  isActive
+                    ? "text-blue-400 bg-blue-500/10 font-extrabold border border-blue-500/20"
+                    : "text-white/55 hover:text-white hover:bg-white/5"
                 )}
               >
                 <div className="flex items-center gap-3">
-                  <GroupIcon size={16} className={cn("transition-colors", isActive ? "text-sky" : "group-hover/btn:text-sky")} />
+                  <GroupIcon size={16} className={cn("transition-colors", isActive ? "text-blue-400" : "group-hover/btn:text-blue-400")} />
                   <span>{group.title}</span>
                 </div>
                 <ChevronDown
@@ -277,7 +302,8 @@ export default function AppSidebar() {
                   {group.items.map((item, itemIdx) => {
                     const ItemIcon = item.icon;
                     const active = isSubItemActive(item);
-                    
+                    const isPaymentsAlertItem = item.path === '/recouvrement/paiements';
+
                     return (
                       <Link
                         key={itemIdx}
@@ -285,14 +311,25 @@ export default function AppSidebar() {
                         className={cn(
                           "flex items-center gap-2.5 px-3 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200",
                           active
-                            ? "bg-white/10 text-white font-bold"
+                            ? "bg-white/10 text-white font-bold border border-white/15 shadow-sm"
                             : "text-white/60 hover:text-white hover:bg-white/5"
                         )}
                       >
-                        <ItemIcon size={13} className={cn("shrink-0", active ? "text-sky" : "text-white/40")} />
+                        <ItemIcon
+                          size={14}
+                          className={cn(
+                            "shrink-0 transition-colors",
+                            active ? "text-blue-400" : "text-white/45"
+                          )}
+                        />
                         <span className="truncate">{item.name}</span>
-                        {active && (
-                          <span className="ml-auto w-1.5 h-1.5 rounded-full bg-sky" />
+                        {isPaymentsAlertItem && paymentAlertCount > 0 && (
+                          <span
+                            title={`${paymentAlertCount} paiement(s) en attente de validation ou rejeté(s)`}
+                            className="ml-auto min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm"
+                          >
+                            {paymentAlertCount}
+                          </span>
                         )}
                       </Link>
                     );

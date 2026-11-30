@@ -13,7 +13,7 @@ export default function DashboardLayout() {
       )}
       <GlobalSearchDialog />
       <AppSidebar />
-      <main className="flex-1 ml-64 p-8">
+      <main className={`flex-1 ml-64 p-8 ${DEMO_MODE_ALLOWED ? 'pt-12' : ''}`}>
         <div className="max-w-7xl mx-auto">
           <Outlet />
         </div>

@@ -158,5 +158,76 @@ export const api = {
       return getJson(`/api/pilotage/tableau-de-bord-global/summary${query ? `?${query}` : ''}`);
     },
     getDashboardCharts: async () => getJson('/api/pilotage/tableau-de-bord-global/charts')
+  },
+
+  recouvrement: {
+    getSummary: async () => getJson('/api/recouvrement/summary'),
+    getTasks: async () => getJson('/api/recouvrement/tasks'),
+    actOnTask: async (dossierId: string, payload: { action: 'complete' | 'snooze' | 'reopen'; channel?: string; note?: string; snoozeUntil?: string; outcome?: string }) => {
+      const r = await postJson(`/api/recouvrement/tasks/${dossierId}/action`, payload);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    getPromises: async () => getJson('/api/recouvrement/promises'),
+    createPromise: async (payload: any) => {
+      const r = await postJson('/api/recouvrement/promises', payload);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    updatePromiseStatus: async (id: string, status: 'pending' | 'due_today' | 'kept' | 'broken' | 'installment_plan', note?: string) => {
+      const r = await postJson(`/api/recouvrement/promises/${id}/status`, { status, note }, 'PATCH');
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    sendPreventiveReminder: async (id: string) => {
+      const r = await postJson(`/api/recouvrement/promises/${id}/preventive-reminder`);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    suggestPtpPlan: async (payload: { dossierId: string; installmentCount?: number; downPaymentPct?: number; frequencyDays?: number }) =>
+      postJson('/api/recouvrement/ai/ptp-plan', payload),
+    getVisits: async () => getJson('/api/recouvrement/visits'),
+    submitVisitReport: async (id: string, payload: any) => {
+      const r = await postJson(`/api/recouvrement/visits/${id}/report`, payload);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    parseVoiceReport: async (payload: { transcript: string; debtorName?: string }) =>
+      postJson('/api/recouvrement/ai/voice-report', payload),
+    getPayments: async () => getJson('/api/recouvrement/payments'),
+    createPayment: async (payload: any) => {
+      const r = await postJson('/api/recouvrement/payments', payload);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    reconcilePayment: async (id: string, action: 'validate' | 'reject', rejectionReason?: string) => {
+      const r = await postJson(`/api/recouvrement/payments/${id}/reconcile`, { action, rejectionReason }, 'PATCH');
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    exportPaymentsCsv: async () => {
+      const res = await request('/api/recouvrement/payments/export');
+      if (!res.ok) throw new Error('Export CSV impossible');
+      return res.text();
+    },
+    getRelanceQueue: async () => getJson('/api/recouvrement/relances/queue'),
+    approveQueuedRelance: async (id: string, editedMessage?: string) => {
+      const r = await postJson(`/api/recouvrement/relances/queue/${id}/approve`, { editedMessage });
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    rejectQueuedRelance: async (id: string) => {
+      const r = await postJson(`/api/recouvrement/relances/queue/${id}/reject`);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    draftRelanceAi: async (payload: { dossierId: string; channel?: string; segment?: string; behavioralProfile?: string }) =>
+      postJson('/api/recouvrement/ai/draft-relance', payload),
   }
 };
+
+export function notifyRecouvrementUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('recovai:recouvrement-updated'));
+  }
+}

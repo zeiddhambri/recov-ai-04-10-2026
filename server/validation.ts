@@ -34,13 +34,14 @@ export const createDossierSchema = z.object({
   debtor_email: z.string().trim().email().max(255).nullable().optional().or(z.literal('').transform(() => null)),
   debtor_phone: z.string().trim().max(40).nullable().optional().or(z.literal('')),
   due_date: isoDate.nullable().optional().or(z.literal('')),
+  overdue_date: isoDate.nullable().optional().or(z.literal('')),
   assigned_to: z.string().trim().max(120).optional(),
   management_level: z.enum(['recouvreur', 'superviseur', 'directeur', 'comite', 'contentieux']).optional(),
   status: z.enum(['a_relancer', 'en_relance', 'promesse_paiement', 'partiellement_paye', 'paye', 'contentieux']).optional(),
   notes: z.string().max(5000).optional(),
   portfolio: z.string().trim().max(120).optional(),
-  institution: z.string().trim().max(200).optional(),
-  branch: z.string().trim().max(200).optional(),
+  institution: z.string().trim().max(200).nullable().optional(),
+  branch: z.string().trim().max(200).nullable().optional(),
   client_code: z.string().trim().max(60).optional(),
   tax_id: z.string().trim().max(100).nullable().optional(),
   client_type: z.string().trim().max(100).nullable().optional(),
@@ -48,17 +49,41 @@ export const createDossierSchema = z.object({
   city: z.string().trim().max(100).nullable().optional(),
   principal_amount: amount.nullable().optional(),
   interest_amount: amount.nullable().optional(),
-  delay_days: z.coerce.number().min(0).max(10000).optional(),
+  delay_days: z.coerce.number().min(0).max(10000).nullable().optional(),
   contract_ref: z.string().trim().max(120).nullable().optional(),
   dossier_number: z.string().trim().max(120).nullable().optional(),
   guarantees: z.string().max(3000).nullable().optional(),
   guarantors: z.string().max(3000).nullable().optional(),
+  payment_history: z.string().max(3000).nullable().optional(),
   judicial_status: z.string().max(2000).nullable().optional(),
   lawyer_bailiff: z.string().max(200).nullable().optional(),
   court: z.string().max(200).nullable().optional(),
+  case_number: z.string().max(120).nullable().optional(),
+  dispute: z.boolean().optional(),
   documents: z.array(z.any()).optional(),
   extracted_metadata: z.record(z.any()).optional(),
   user_id: z.string().optional(), // ignoré : l'auteur est dérivé du jeton
+});
+
+export const aiExtractSchema = z.object({
+  documents: z.array(z.object({
+    name: z.string().trim().min(1).max(300),
+    type: z.string().max(150).optional(),
+    size: z.number().min(0).max(25_000_000).optional(),
+    text: z.string().max(200_000).optional(),
+    base64: z.string().max(15_000_000).optional(),
+    mimeType: z.string().max(150).optional(),
+  })).min(1, 'Au moins un document est requis').max(15, 'Maximum 15 documents par analyse'),
+  instruction: z.string().max(2000).optional(),
+});
+
+export const dossierActionSchema = z.object({
+  type: z.enum(['call', 'sms', 'email', 'visit', 'payment', 'promise', 'dispute', 'note']).default('call'),
+  amount: z.coerce.number().finite().min(0).max(1_000_000_000).nullable().optional(),
+  outcome: z.string().trim().max(100).optional(),
+  note: z.string().max(3000).optional(),
+  nextActionDate: isoDate.nullable().optional().or(z.literal('')),
+  expectedVersion: z.number().int().positive().nullable().optional(),
 });
 
 // `version` (verrou optimiste, lot P1) est déclaré pour survivre au stripping zod.
@@ -97,6 +122,9 @@ export const relanceSendSchema = z.object({
   channel: z.enum(['sms', 'email', 'whatsapp', 'appel', 'lettre']).default('sms'),
   customMessage: z.string().max(5000).optional(),
   recipient: z.string().max(255).optional(),
+  forceOverride: z.boolean().optional(),
+  enforceLegalHours: z.boolean().optional(),
+  simulatedHour: z.number().int().min(0).max(23).optional(),
 });
 
 export const templateSchema = z.object({

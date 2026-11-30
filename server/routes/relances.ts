@@ -37,15 +37,79 @@ router.get('/logs/:id', (req, res) => {
   res.json(entry);
 });
 
-// POST send immediate relance (SMS, Email, Call, Letter) — P1.5 avec provider réel
+// POST send immediate relance (SMS, Email, Call, Letter) — P1.5 avec provider réel & garde-fous métier
 router.post('/send', validate(relanceSendSchema), async (req, res) => {
-  const { dossierId, templateId, channel = 'sms', customMessage, recipient } = req.body;
+  const { dossierId, templateId, channel = 'sms', customMessage, recipient, forceOverride, enforceLegalHours, simulatedHour } = req.body;
 
   const dossiers = await scopedDossiers(req.auth?.institution || null);
   let dossier = dossiers.find(d => String(d.id) === String(dossierId) || d.client_code === dossierId);
 
   if (!dossier) {
     return res.status(404).json({ error: 'Dossier introuvable' });
+  }
+
+  // Garde-fou conformité 1 : plage horaire légale (08h00 - 19h00 heure de Tunis)
+  if (enforceLegalHours === true) {
+    const tunisHour = typeof simulatedHour === 'number'
+      ? simulatedHour
+      : Number(new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', hour12: false, timeZone: 'Africa/Tunis' }).format(new Date()));
+    if (tunisHour < 8 || tunisHour >= 19) {
+      return res.status(409).json({
+        error: `Envoi bloqué hors plage horaire légale (${String(tunisHour).padStart(2, '0')}h — fenêtre autorisée : 08h00 à 19h00).`,
+        code: 'RELANCE_OUTSIDE_LEGAL_HOURS',
+        tunisHour,
+      });
+    }
+  }
+
+  // Garde-fou métier (Agent 3) : blocage des relances en cas de solde payé, litige, accord, rapprochement ou contentieux
+  if (dossier.status === 'paye') {
+    return res.status(409).json({
+      error: 'Relance bloquée : ce dossier est déjà soldé (statut Payé).',
+      code: 'RELANCE_BLOCKED_PAID',
+    });
+  }
+
+  const hasPendingPayment = db.getRecoveryPayments().some(
+    p => (String(p.dossierId) === String(dossier.id) || p.clientCode === dossier.client_code) && p.status === 'pending_validation'
+  );
+  if (hasPendingPayment) {
+    return res.status(409).json({
+      error: 'Relance suspendue : un paiement est actuellement en attente de rapprochement bancaire sur ce dossier.',
+      code: 'RELANCE_BLOCKED_PAYMENT_PENDING',
+    });
+  }
+
+  const isBlockedState = Boolean(dossier.dispute) || dossier.status === 'contentieux' || dossier.status === 'promesse_paiement';
+  if (isBlockedState) {
+    const canOverride = forceOverride === true && (req.auth?.role === 'admin' || req.auth?.role === 'manager');
+    if (!canOverride) {
+      const reason = dossier.dispute
+        ? 'un litige est en cours sur ce dossier'
+        : dossier.status === 'contentieux'
+        ? 'le dossier est transféré au contentieux judiciaire'
+        : 'une promesse de paiement / accord est déjà en cours';
+      return res.status(409).json({
+        error: `Relance bloquée automatiquement car ${reason}.`,
+        code: 'RELANCE_BLOCKED_WORKFLOW',
+        blockingStatus: dossier.dispute ? 'dispute' : dossier.status,
+      });
+    }
+  }
+
+  // Garde-fou anti-harcèlement : maximum 3 relances sur 7 jours glissants
+  const sevenDaysAgo = Date.now() - 7 * 86_400_000;
+  const recentCount = db.getRelanceLogs().filter(l => {
+    const sameDossier = String(l.dossierId) === String(dossier.id) || l.clientCode === dossier.client_code;
+    const ts = Date.parse(l.timestamp || '');
+    return sameDossier && Number.isFinite(ts) && ts >= sevenDaysAgo && l.status !== 'failed';
+  }).length;
+  if (recentCount >= 3 && !(forceOverride === true && (req.auth?.role === 'admin' || req.auth?.role === 'manager'))) {
+    return res.status(409).json({
+      error: `Plafond anti-harcèlement atteint : ${recentCount}/3 relances déjà envoyées sur les 7 derniers jours.`,
+      code: 'RELANCE_FREQUENCY_CAP',
+      recentCount,
+    });
   }
 
   const templates = db.getTemplates();
@@ -59,7 +123,11 @@ router.post('/send', validate(relanceSendSchema), async (req, res) => {
     .replace(/\{\{reference\}\}/g, dossier.client_code)
     .replace(/\{\{rib\}\}/g, '08 000 0001234567890 45');
 
-  const finalRecipient = recipient || dossier.debtor_phone || dossier.debtor_email || 'Contact officiel';
+  const finalRecipient = recipient || (
+    channel === 'email'
+      ? (dossier.debtor_email || dossier.debtor_phone || 'Contact officiel')
+      : (dossier.debtor_phone || dossier.debtor_email || 'Contact officiel')
+  );
 
   // P1.5 — envoi via provider configuré (console par défaut en démo, HTTP/SMTP en prod)
   const providerResult = await sendViaProvider({

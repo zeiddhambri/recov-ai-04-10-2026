@@ -21,6 +21,17 @@ export interface DataStoreSchema {
   reportingDefinitions: any[];
   generatedReports: any[];
   scheduledReports: any[];
+  promises: any[];
+  fieldVisits: any[];
+  recoveryPayments: any[];
+  dailyTaskMeta: Record<string, any>;
+  relanceQueue: any[];
+}
+
+function isoDayOffset(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
 const DB_DIR = (process.env.RECOVAI_DATA_DIR && process.env.RECOVAI_DATA_DIR !== '0000')
@@ -444,6 +455,429 @@ const INITIAL_ESCALATION_RULES = [
   }
 ];
 
+function buildInitialPromises() {
+  return [
+    {
+      id: 'PTP-2026-001',
+      dossierId: '3',
+      clientCode: 'RCV-2026-003',
+      debtorName: 'COMPTOIR TUNISIEN DU BOIS SA',
+      institution: 'Amen Bank',
+      portfolio: 'Factoring',
+      promisedAmount: 45000,
+      totalDue: 320000,
+      promisedDate: isoDayOffset(0),
+      status: 'due_today',
+      channelOrigin: 'Appel + Validation DAF',
+      riskScore: 76,
+      riskLevel: 'high',
+      alert48h: true,
+      preventiveReminderSent: false,
+      aiReason: 'Échéance ce jour — historique de déblocage marché public parfois décalé de 24h.',
+      installments: [],
+      createdAt: `${isoDayOffset(-6)}T10:15:00Z`,
+      updatedAt: `${isoDayOffset(-1)}T09:00:00Z`,
+    },
+    {
+      id: 'PTP-2026-002',
+      dossierId: '2',
+      clientCode: 'RCV-2026-002',
+      debtorName: 'SOCIETE COMMERCIALE DU SUD SARL',
+      institution: 'Tunisie Leasing',
+      portfolio: 'Leasing',
+      promisedAmount: 22500,
+      totalDue: 68000,
+      promisedDate: isoDayOffset(1),
+      status: 'pending',
+      channelOrigin: 'Visite agence Sousse',
+      riskScore: 71,
+      riskLevel: 'high',
+      alert48h: true,
+      preventiveReminderSent: false,
+      aiReason: 'Échéance sous 24h avec 2 reports antérieurs détectés ; rappel préventif doux conseillé.',
+      installments: [],
+      createdAt: `${isoDayOffset(-8)}T14:20:00Z`,
+      updatedAt: `${isoDayOffset(-2)}T11:30:00Z`,
+    },
+    {
+      id: 'PTP-2026-003',
+      dossierId: '5',
+      clientCode: 'RCV-2026-005',
+      debtorName: 'STE EL NOUR AGRO-INDUSTRIE',
+      institution: 'Enda Tamweel',
+      portfolio: 'Microfinance',
+      promisedAmount: 14000,
+      totalDue: 42000,
+      promisedDate: isoDayOffset(-2),
+      status: 'broken',
+      channelOrigin: 'Accord téléphonique',
+      riskScore: 92,
+      riskLevel: 'critical',
+      alert48h: false,
+      preventiveReminderSent: true,
+      escalatedToTasks: true,
+      aiReason: 'Promesse non honorée à J+2 : escaladée en priorité haute dans Tâches du jour.',
+      installments: [],
+      createdAt: `${isoDayOffset(-12)}T09:00:00Z`,
+      updatedAt: `${isoDayOffset(-1)}T18:00:00Z`,
+    },
+    {
+      id: 'PTP-2026-004',
+      dossierId: '6',
+      clientCode: 'RCV-2026-006',
+      debtorName: 'DR. MOHAMED BEN SALEM',
+      institution: 'Tunisie Leasing',
+      portfolio: 'Leasing',
+      promisedAmount: 28000,
+      totalDue: 28000,
+      downPayment: 4000,
+      promisedDate: isoDayOffset(12),
+      status: 'installment_plan',
+      channelOrigin: 'Accord signé cabinet',
+      riskScore: 22,
+      riskLevel: 'low',
+      alert48h: false,
+      preventiveReminderSent: false,
+      aiReason: 'Acompte de 4 000 TND déjà perçu ; échéancier à jour (fiabilité estimée 91 %).',
+      installments: [
+        { id: 'inst-1', index: 1, label: 'Acompte initial', dueDate: isoDayOffset(-2), amount: 4000, status: 'paid', paidAt: isoDayOffset(-2) },
+        { id: 'inst-2', index: 2, label: 'Échéance 2/4', dueDate: isoDayOffset(12), amount: 8000, status: 'upcoming' },
+        { id: 'inst-3', index: 3, label: 'Échéance 3/4', dueDate: isoDayOffset(42), amount: 8000, status: 'upcoming' },
+        { id: 'inst-4', index: 4, label: 'Solde final', dueDate: isoDayOffset(72), amount: 8000, status: 'upcoming' },
+      ],
+      createdAt: `${isoDayOffset(-5)}T15:00:00Z`,
+      updatedAt: `${isoDayOffset(-2)}T16:10:00Z`,
+    },
+    {
+      id: 'PTP-2026-005',
+      dossierId: '4',
+      clientCode: 'RCV-2026-004',
+      debtorName: 'POLYCLINIQUE LES BERGES DU LAC',
+      institution: 'Amen Bank',
+      portfolio: 'Factoring',
+      promisedAmount: 29000,
+      totalDue: 89000,
+      promisedDate: isoDayOffset(-3),
+      status: 'kept',
+      channelOrigin: 'Email DAF',
+      riskScore: 14,
+      riskLevel: 'low',
+      alert48h: false,
+      preventiveReminderSent: true,
+      aiReason: 'Règlement honoré à date par virement BCT (PAY-2026-001).',
+      installments: [],
+      createdAt: `${isoDayOffset(-10)}T08:45:00Z`,
+      updatedAt: `${isoDayOffset(-3)}T11:20:00Z`,
+    },
+  ];
+}
+
+function buildInitialFieldVisits() {
+  return [
+    {
+      id: 'VIS-2026-001',
+      dossierId: '1',
+      clientCode: 'RCV-2026-001',
+      debtorName: 'STE MEDITERRANEE TEXTILE SARL',
+      institution: 'Amen Bank',
+      sector: 'Grand Tunis — Charguia / Belvédère',
+      address: 'Zone Industrielle Charguia II, Lot 14, Tunis',
+      verifiedAddress: true,
+      lat: 36.8495,
+      lng: 10.2052,
+      assignedAgent: 'Kamel Riahi',
+      plannedDate: isoDayOffset(0),
+      plannedSlot: '09:30 - 10:30',
+      travelMinutes: 18,
+      distanceKm: 6.4,
+      amountDue: 145000,
+      guarantees: 'Hypothèque commerciale 180 000 TND · Caution gérant',
+      contactHistory: '2 emails sans réponse, 1 appel DAF M. Sami Trabelsi (+216 71 840 220)',
+      aiApproach: 'Rencontrer M. Trabelsi entre 09h30 et 11h30 ; proposer un protocole adossé aux créances export.',
+      status: 'planned',
+      outcome: null,
+      reportSummary: null,
+      voiceTranscript: null,
+      photoProof: null,
+      geoStamp: null,
+    },
+    {
+      id: 'VIS-2026-005',
+      dossierId: '7',
+      clientCode: 'RCV-2026-007',
+      debtorName: 'TRANSIT DU NORD EXPRESS',
+      institution: 'Enda Tamweel',
+      sector: 'Grand Tunis — Berges du Lac',
+      address: '18 Rue du Lac Windermere, Les Berges du Lac, Tunis',
+      verifiedAddress: true,
+      lat: 36.8351,
+      lng: 10.2384,
+      assignedAgent: 'Amel Bouslama',
+      plannedDate: isoDayOffset(0),
+      plannedSlot: '11:00 - 12:00',
+      travelMinutes: 12,
+      distanceKm: 3.9,
+      amountDue: 78000,
+      guarantees: 'Caution personnelle dirigeant · Domiciliation flux transit',
+      contactHistory: 'Chèque rejeté BCT hier (REJ-2026-0094) — appel sans réponse ce matin.',
+      aiApproach: 'Intervention urgente suite au rejet bancaire ; exiger virement RTGS ou chèque certifié sous 24h.',
+      status: 'planned',
+      outcome: null,
+      reportSummary: null,
+      voiceTranscript: null,
+      photoProof: null,
+      geoStamp: null,
+    },
+    {
+      id: 'VIS-2026-002',
+      dossierId: '3',
+      clientCode: 'RCV-2026-003',
+      debtorName: 'COMPTOIR TUNISIEN DU BOIS SA',
+      institution: 'Amen Bank',
+      sector: 'Grand Tunis — Radès / Port',
+      address: 'Zone Portuaire de Radès, Quai Commercial, Tunis',
+      verifiedAddress: true,
+      lat: 36.7985,
+      lng: 10.2812,
+      assignedAgent: 'Karim Mansour',
+      plannedDate: isoDayOffset(0),
+      plannedSlot: '14:30 - 15:30',
+      travelMinutes: 24,
+      distanceKm: 11.2,
+      amountDue: 320000,
+      guarantees: 'Nantissement stock bois certifié (valeur estimée 410 000 TND)',
+      contactHistory: 'Promesse de paiement 45 000 TND attendue ce jour (PTP-2026-001).',
+      aiApproach: 'Vérifier le niveau d’activité des entrepôts et récupérer copie du bon de règlement trésorerie.',
+      status: 'planned',
+      outcome: null,
+      reportSummary: null,
+      voiceTranscript: null,
+      photoProof: null,
+      geoStamp: null,
+    },
+    {
+      id: 'VIS-2026-003',
+      dossierId: '2',
+      clientCode: 'RCV-2026-002',
+      debtorName: 'SOCIETE COMMERCIALE DU SUD SARL',
+      institution: 'Tunisie Leasing',
+      sector: 'Sousse — Sahel',
+      address: '4 Avenue Habib Bourguiba, 4000 Sousse',
+      verifiedAddress: true,
+      lat: 35.8256,
+      lng: 10.6369,
+      assignedAgent: 'Sonia Ben Amor',
+      plannedDate: isoDayOffset(1),
+      plannedSlot: '10:00 - 11:00',
+      travelMinutes: 15,
+      distanceKm: 4.8,
+      amountDue: 68000,
+      guarantees: 'Propriété matériel industriel CNC DMG Mori DMU 50',
+      contactHistory: '2 loyers impayés · PTP de 22 500 TND prévue demain.',
+      aiApproach: 'Contrôle visuel du matériel financé et signature de l’avenant de rééchelonnement si besoin.',
+      status: 'planned',
+      outcome: null,
+      reportSummary: null,
+      voiceTranscript: null,
+      photoProof: null,
+      geoStamp: null,
+    },
+    {
+      id: 'VIS-2026-004',
+      dossierId: '5',
+      clientCode: 'RCV-2026-005',
+      debtorName: 'STE EL NOUR AGRO-INDUSTRIE',
+      institution: 'Enda Tamweel',
+      sector: 'Sfax — Sud',
+      address: 'Route de Gabès Km 4, Sfax El Jadida',
+      verifiedAddress: true,
+      lat: 34.7289,
+      lng: 10.7420,
+      assignedAgent: 'Amel Bouslama',
+      plannedDate: isoDayOffset(-1),
+      plannedSlot: '15:00 - 16:00',
+      travelMinutes: 22,
+      distanceKm: 9.5,
+      amountDue: 42000,
+      guarantees: 'Gage matériel agricole · Caution solidaire groupement',
+      contactHistory: 'Rupture PTP-2026-003 à J+2.',
+      aiApproach: 'Nouveau passage matinal avec avis de mise en demeure en main propre.',
+      status: 'completed',
+      outcome: 'absent',
+      reportSummary: 'Local administratif fermé lors du passage. Avis de passage n°412 remis au gardien avec demande de rappel sous 24h.',
+      voiceTranscript: 'Passage à Sfax route de Gabès à 15h10, bureau fermé, avis de passage laissé au gardien.',
+      photoProof: null,
+      geoStamp: { lat: 34.7289, lng: 10.7420, timestamp: `${isoDayOffset(-1)}T15:12:00Z` },
+      nextMilestone: `Relance téléphonique & nouveau passage ${isoDayOffset(1)}`,
+    },
+  ];
+}
+
+function buildInitialRecoveryPayments() {
+  return [
+    {
+      id: 'PAY-2026-001',
+      dossierId: '4',
+      clientCode: 'RCV-2026-004',
+      debtorName: 'POLYCLINIQUE LES BERGES DU LAC',
+      institution: 'Amen Bank',
+      portfolio: 'Factoring',
+      amount: 29000,
+      dossierTotalDue: 89000,
+      remainingBalanceAfter: 60000,
+      status: 'reconciled',
+      attribution: 'ia',
+      attributionDetail: 'Séquence IA SMS + Email J+14',
+      channel: 'Virement BCT',
+      bankRef: 'VIR-BCT-884120',
+      receiptNumber: 'QUIT-2026-0412',
+      allocation: { fees: 250, interest: 1150, principal: 27600 },
+      daysToRecover: 14,
+      paidAt: `${isoDayOffset(-3)}T11:20:00Z`,
+      reconciledAt: `${isoDayOffset(-3)}T14:05:00Z`,
+      reconciledBy: 'directeur@recovai.tn',
+    },
+    {
+      id: 'PAY-2026-002',
+      dossierId: '6',
+      clientCode: 'RCV-2026-006',
+      debtorName: 'DR. MOHAMED BEN SALEM',
+      institution: 'Tunisie Leasing',
+      portfolio: 'Leasing',
+      amount: 4000,
+      dossierTotalDue: 28000,
+      remainingBalanceAfter: 24000,
+      status: 'partial',
+      attribution: 'ia',
+      attributionDetail: 'Échéancier proposé par Copilote IA',
+      channel: 'Virement bancaire',
+      bankRef: 'VIR-TLF-309114',
+      receiptNumber: 'QUIT-2026-0418',
+      allocation: { fees: 120, interest: 380, principal: 3500 },
+      daysToRecover: 9,
+      paidAt: `${isoDayOffset(-2)}T16:10:00Z`,
+      reconciledAt: `${isoDayOffset(-2)}T16:45:00Z`,
+      reconciledBy: 'agent.leasing@recovai.tn',
+    },
+    {
+      id: 'PAY-2026-003',
+      dossierId: '1',
+      clientCode: 'RCV-2026-001',
+      debtorName: 'STE MEDITERRANEE TEXTILE SARL',
+      institution: 'Amen Bank',
+      portfolio: 'Factoring',
+      amount: 35000,
+      dossierTotalDue: 145000,
+      remainingBalanceAfter: 110000,
+      status: 'pending_validation',
+      attribution: 'manual',
+      attributionDetail: 'Négociation DAF directe',
+      channel: 'Virement SWIFT',
+      bankRef: 'SWF-AMEN-774901',
+      receiptNumber: 'PROV-2026-0421',
+      allocation: { fees: 450, interest: 2450, principal: 32100 },
+      daysToRecover: 19,
+      paidAt: `${isoDayOffset(0)}T09:15:00Z`,
+      reconciledAt: null,
+      reconciledBy: null,
+    },
+    {
+      id: 'PAY-2026-004',
+      dossierId: '7',
+      clientCode: 'RCV-2026-007',
+      debtorName: 'TRANSIT DU NORD EXPRESS',
+      institution: 'Enda Tamweel',
+      portfolio: 'Microfinance',
+      amount: 12500,
+      dossierTotalDue: 78000,
+      remainingBalanceAfter: 78000,
+      status: 'rejected',
+      attribution: 'manual',
+      attributionDetail: 'Remise chèque agence',
+      channel: 'Chèque compensé',
+      bankRef: 'CHQ-BCT-551902',
+      receiptNumber: 'REJ-2026-0094',
+      rejectionReason: 'Rejet BCT motif 03 — Provision insuffisante',
+      allocation: { fees: 180, interest: 620, principal: 11700 },
+      daysToRecover: 27,
+      paidAt: `${isoDayOffset(-1)}T10:30:00Z`,
+      reconciledAt: null,
+      reconciledBy: null,
+    },
+    {
+      id: 'PAY-2026-005',
+      dossierId: '2',
+      clientCode: 'RCV-2026-002',
+      debtorName: 'SOCIETE COMMERCIALE DU SUD SARL',
+      institution: 'Tunisie Leasing',
+      portfolio: 'Leasing',
+      amount: 8500,
+      dossierTotalDue: 68000,
+      remainingBalanceAfter: 59500,
+      status: 'pending_validation',
+      attribution: 'ia',
+      attributionDetail: 'Relance WhatsApp IA J+38',
+      channel: 'Prélèvement / Traite',
+      bankRef: 'TRT-SOU-118204',
+      receiptNumber: 'PROV-2026-0425',
+      allocation: { fees: 150, interest: 490, principal: 7860 },
+      daysToRecover: 11,
+      paidAt: `${isoDayOffset(0)}T10:05:00Z`,
+      reconciledAt: null,
+      reconciledBy: null,
+    },
+  ];
+}
+
+function buildInitialRelanceQueue() {
+  return [
+    {
+      id: 'RQ-2026-001',
+      dossierId: '1',
+      clientCode: 'RCV-2026-001',
+      debtorName: 'STE MEDITERRANEE TEXTILE SARL',
+      institution: 'Amen Bank',
+      segment: 'precontentieux',
+      channel: 'email',
+      amountDue: 145000,
+      dueDate: '2026-09-15',
+      contractRef: 'FAC-2026-0891',
+      factualTokens: {
+        debtorName: 'STE MEDITERRANEE TEXTILE SARL',
+        amountDue: '145 000,000 TND',
+        dueDate: '2026-09-15',
+        contractRef: 'RCV-2026-001',
+      },
+      aiDraft: 'Dans le cadre du suivi de vos engagements export, nous vous prions de bien vouloir régulariser ce solde sous 48 heures ou de nous confirmer le calendrier de virement convenu avec votre direction financière avant transmission au pôle précontentieux.',
+      status: 'pending_human_validation',
+      reasonFlag: 'Montant critique (> 50 000 TND) — Validation superviseur obligatoire',
+      createdAt: `${isoDayOffset(0)}T08:30:00Z`,
+    },
+    {
+      id: 'RQ-2026-002',
+      dossierId: '3',
+      clientCode: 'RCV-2026-003',
+      debtorName: 'COMPTOIR TUNISIEN DU BOIS SA',
+      institution: 'Amen Bank',
+      segment: 'ferme',
+      channel: 'whatsapp',
+      amountDue: 320000,
+      dueDate: '2026-08-30',
+      contractRef: 'FAC-2026-0942',
+      factualTokens: {
+        debtorName: 'COMPTOIR TUNISIEN DU BOIS SA',
+        amountDue: '320 000,000 TND',
+        dueDate: '2026-08-30',
+        contractRef: 'RCV-2026-003',
+      },
+      aiDraft: 'Sauf erreur de notre part, nous restons dans l’attente de la confirmation du virement annoncé ce jour sur votre marché public. Merci de nous transmettre l’ordre de virement validé pour stopper la procédure d’escalade.',
+      status: 'pending_human_validation',
+      reasonFlag: 'Grand compte / Promesse à échéance aujourd’hui',
+      createdAt: `${isoDayOffset(0)}T08:45:00Z`,
+    },
+  ];
+}
+
 class DataStore {
   private data: DataStoreSchema;
   private saveTimeout: NodeJS.Timeout | null = null;
@@ -480,7 +914,12 @@ class DataStore {
           auditLogs: parsed.auditLogs || [],
           reportingDefinitions: parsed.reportingDefinitions || [],
           generatedReports: parsed.generatedReports || [],
-          scheduledReports: parsed.scheduledReports || []
+          scheduledReports: parsed.scheduledReports || [],
+          promises: parsed.promises || buildInitialPromises(),
+          fieldVisits: parsed.fieldVisits || buildInitialFieldVisits(),
+          recoveryPayments: parsed.recoveryPayments || buildInitialRecoveryPayments(),
+          dailyTaskMeta: parsed.dailyTaskMeta || {},
+          relanceQueue: parsed.relanceQueue || buildInitialRelanceQueue(),
         };
       }
     } catch (err) {
@@ -506,7 +945,12 @@ class DataStore {
       auditLogs: [],
       reportingDefinitions: [],
       generatedReports: [],
-      scheduledReports: []
+      scheduledReports: [],
+      promises: buildInitialPromises(),
+      fieldVisits: buildInitialFieldVisits(),
+      recoveryPayments: buildInitialRecoveryPayments(),
+      dailyTaskMeta: {},
+      relanceQueue: buildInitialRelanceQueue(),
     };
 
     this.saveDataSync(initial);
@@ -547,14 +991,20 @@ class DataStore {
   public getCreditDossiers() { return this.data.creditDossiers; }
   public getRelanceLogs() { return this.data.relanceLogs; }
   public getAuditLogs() { return this.data.auditLogs; }
+  public getPromises() { return this.data.promises; }
+  public getFieldVisits() { return this.data.fieldVisits; }
+  public getRecoveryPayments() { return this.data.recoveryPayments; }
+  public getDailyTaskMeta() { return this.data.dailyTaskMeta; }
+  public getRelanceQueue() { return this.data.relanceQueue; }
 
   // Generic access
   public getCollection(name: keyof DataStoreSchema): any[] {
-    return this.data[name] || [];
+    const val = this.data[name];
+    return Array.isArray(val) ? val : [];
   }
 
   public setCollection(name: keyof DataStoreSchema, items: any[]) {
-    this.data[name] = items;
+    (this.data as any)[name] = items;
     this.save();
   }
 
@@ -579,7 +1029,12 @@ class DataStore {
         auditLogs: [],
         reportingDefinitions: [],
         generatedReports: [],
-        scheduledReports: []
+        scheduledReports: [],
+        promises: [],
+        fieldVisits: [],
+        recoveryPayments: [],
+        dailyTaskMeta: {},
+        relanceQueue: [],
       };
       this.saveDataSync(this.data);
       return this.data;
@@ -604,7 +1059,12 @@ class DataStore {
       auditLogs: [],
       reportingDefinitions: [],
       generatedReports: [],
-      scheduledReports: []
+      scheduledReports: [],
+      promises: buildInitialPromises(),
+      fieldVisits: buildInitialFieldVisits(),
+      recoveryPayments: buildInitialRecoveryPayments(),
+      dailyTaskMeta: {},
+      relanceQueue: buildInitialRelanceQueue(),
     };
     this.saveDataSync(this.data);
     return this.data;

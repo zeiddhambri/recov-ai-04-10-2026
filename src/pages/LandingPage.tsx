@@ -8,7 +8,7 @@ import { ArrowUp } from 'lucide-react';
 
 export default function LandingPage() {
   return (
-    <div className="relative bg-white">
+    <div className="relative bg-white [--charcoal:220_25%_18%] [--slate:220_9%_38%] [--paper:0_0%_100%] [--paper-soft:0_0%_98%] [--border:220_10%_90%] text-[hsl(220_25%_18%)]">
       <Navbar />
 
       <main>

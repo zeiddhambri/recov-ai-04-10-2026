@@ -20,6 +20,7 @@ import integrationsRouter from './server/routes/integrations';
 import enterpriseSecurityRouter from './server/routes/enterpriseSecurity';
 import supabaseCompatRouter from './server/routes/supabaseCompat';
 import exportRouter from './server/routes/export';
+import recouvrementRouter from './server/routes/recouvrement';
 
 // Durcissement lot P0 (voir docs/ANALYSE-PRESENTATION-INSTITUTIONS-FINANCIERES.md)
 import { requireAuth, rateLimit } from './server/auth';
@@ -34,6 +35,10 @@ export async function createApp(): Promise<import('express').Express> {
   // En-têtes de sécurité + CORS par allowlist (remplace l'ancien wildcard '*').
   app.use(securityHeaders());
   app.use(corsAllowlist());
+
+  // Parsing JSON étendu (20 Mo) uniquement pour l'ingestion multi-documents & scans IA,
+  // tout en conservant la borne stricte de 2 Mo sur le reste de l'API.
+  app.use('/api/dossiers/ai-extract', express.json({ limit: '20mb' }));
 
   // Parsing JSON borné : 2 Mo par défaut (les imports volumineux passent par des
   // connecteurs batch au lot P1, pas par le corps d'une requête web).
@@ -60,6 +65,7 @@ export async function createApp(): Promise<import('express').Express> {
   // --- Routes métier protégées : jeton Bearer obligatoire + RBAC par rôle ---
   app.use('/api/audit', auditRouter);
   app.use('/api/dossiers', requireAuth, dossiersRouter);
+  app.use('/api/recouvrement', requireAuth, recouvrementRouter);
   app.use('/api/portefeuilles', requireAuth, portefeuillesRouter);
   app.use('/api/contentieux', requireAuth, contentieuxRouter);
   // Relances protégées sauf /webhooks déjà monté en public

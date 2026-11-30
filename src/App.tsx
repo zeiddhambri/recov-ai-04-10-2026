@@ -46,6 +46,10 @@ import Client360 from "./pages/Client360";
 import IntegrationsBancaires from "./pages/IntegrationsBancaires";
 import EnterpriseSecurity from "./pages/EnterpriseSecurity";
 import TotpAssistant from "./pages/TotpAssistant";
+import TachesDuJour from "./pages/recouvrement/TachesDuJour";
+import PromessesPaiement from "./pages/recouvrement/PromessesPaiement";
+import VisitesTerrain from "./pages/recouvrement/VisitesTerrain";
+import PaiementsRecuperes from "./pages/recouvrement/PaiementsRecuperes";
 
 const queryClient = new QueryClient();
 
@@ -83,6 +87,10 @@ const App = () => (
               <Route path="/scoring" element={<Scoring />} />
               <Route path="/relances" element={<Relances />} />
               <Route path="/relances/decision-credit" element={<DecisionCredit />} />
+              <Route path="/recouvrement/taches" element={<TachesDuJour />} />
+              <Route path="/recouvrement/promesses" element={<PromessesPaiement />} />
+              <Route path="/recouvrement/visites" element={<VisitesTerrain />} />
+              <Route path="/recouvrement/paiements" element={<PaiementsRecuperes />} />
               <Route path="/automatisation/moteur-relance" element={<MoteurRelance />} />
               <Route path="/automatisation/regles-escalade" element={<ReglesEscalade />} />
               <Route path="/automatisation/modeles-messages" element={<ModelesMessages />} />
