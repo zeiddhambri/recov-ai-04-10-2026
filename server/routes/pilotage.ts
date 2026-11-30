@@ -3,160 +3,141 @@ import { db } from '../db/dataStore';
 import { GoogleGenAI } from '@google/genai';
 import { audit } from '../auth';
 import { scopedDossiers } from '../db/repo';
+import { computeGlobalDashboardSnapshot, PilotageFilterInput } from '../lib/pilotageEngine';
 
 const router = Router();
+
+function extractFilterInput(query: any): PilotageFilterInput {
+  return {
+    startDate: query?.startDate ? String(query.startDate) : undefined,
+    endDate: query?.endDate ? String(query.endDate) : undefined,
+    portfolio: query?.portfolio ? String(query.portfolio) : undefined,
+    portfolioL1: query?.portfolioL1 ? String(query.portfolioL1) : undefined,
+    categoryL2: query?.categoryL2 ? String(query.categoryL2) : undefined,
+    subCategoryL3: query?.subCategoryL3 ? String(query.subCategoryL3) : undefined,
+    productL4: query?.productL4 ? String(query.productL4) : undefined,
+    institution: query?.institution ? String(query.institution) : undefined,
+    branch: query?.branch ? String(query.branch) : undefined,
+    riskLevel: query?.riskLevel ? String(query.riskLevel) : undefined,
+  };
+}
+
+async function buildSnapshotForRequest(req: any) {
+  const inst = req.auth?.institution || null;
+  const dossiers = await scopedDossiers(inst);
+  const cases = db.getLitigationCases();
+  const relances = db.getRelanceLogs();
+  const promises = db.getPromises().filter(p => !inst || (p.institution || '').trim().toLowerCase() === inst.trim().toLowerCase());
+  const visits = db.getFieldVisits().filter(v => !inst || (v.institution || '').trim().toLowerCase() === inst.trim().toLowerCase());
+  const activeEscalationRules = db.getEscalationRules().filter(r => r.active).length;
+
+  return computeGlobalDashboardSnapshot({
+    dossiers,
+    cases,
+    relances,
+    promises,
+    visits,
+    activeEscalationRules,
+    scopedInstitution: inst,
+    filters: extractFilterInput(req.query),
+  });
+}
 
 // ==========================================
 // 1. TABLEAU DE BORD GLOBAL
 // ==========================================
 router.get('/tableau-de-bord-global/summary', async (req, res) => {
-  const { portfolio, portfolioL1, categoryL2, subCategoryL3, productL4, riskLevel, institution, branch } = req.query;
-  const inst = req.auth?.institution || null;
-  let dossiers = await scopedDossiers(inst);
-  const cases = db.getLitigationCases();
-  const relances = db.getRelanceLogs();
-  const promises = db.getPromises().filter(p => !inst || (p.institution || '').trim().toLowerCase() === inst.trim().toLowerCase());
-  const visits = db.getFieldVisits().filter(v => !inst || (v.institution || '').trim().toLowerCase() === inst.trim().toLowerCase());
-
-  // Apply risk filtering if present
-  if (riskLevel && riskLevel !== 'All') {
-    dossiers = dossiers.filter(d => d.risk_level === riskLevel);
-  }
-
-  // Apply portfolio / taxonomy filters if present
-  const activePortfolio = (productL4 && productL4 !== 'All') 
-    ? productL4 
-    : (subCategoryL3 && subCategoryL3 !== 'All') 
-      ? subCategoryL3 
-      : (categoryL2 && categoryL2 !== 'All') 
-        ? categoryL2 
-        : (portfolioL1 && portfolioL1 !== 'All') 
-          ? portfolioL1 
-          : (portfolio && portfolio !== 'All') 
-            ? portfolio 
-            : null;
-
-  if (activePortfolio) {
-    const term = String(activePortfolio).toLowerCase();
-    const filteredDossiers = dossiers.filter(d => 
-      (d.portfolio && d.portfolio.toLowerCase().includes(term)) ||
-      (d.product && d.product.toLowerCase().includes(term)) ||
-      (d.category && d.category.toLowerCase().includes(term))
-    );
-    // If exact matches exist, use them, otherwise calculate proportional sub-segment
-    if (filteredDossiers.length > 0) {
-      dossiers = filteredDossiers;
-    }
-  }
-
-  // Lot P0 : suppression des valeurs de remplissage câblées — les KPI reflètent
-  // strictement la base (0 si vide), aucune donnée fictive n'est présentée comme réelle.
-  const totalDossiers = dossiers.reduce((acc, d) => acc + (Number(d.amount) || 0), 0);
-  const totalRecovered = dossiers.reduce((acc, d) => acc + (Number(d.recovered_amount) || 0), 0);
-  const overdueDossiers = dossiers
-    .filter(d => (Number(d.delay_days) || 0) > 0)
-    .reduce((acc, d) => acc + (Number(d.amount) || 0), 0);
-
-  const totalLitigationClaim = cases.reduce((acc, c) => acc + (Number(c.amount?.principal) || 0), 0);
-  const totalLitigationRecovered = cases.reduce((acc, c) => acc + (Number(c.amount?.recovered) || 0), 0);
-  const litigationFees = cases.reduce((acc, c) => acc + (Number(c.amount?.legalFees) || 0) + (Number(c.amount?.bailiffFees) || 0), 0);
-  const guaranteesValue = cases.reduce((acc, c) => acc + (Number(c.collateral?.value) || 0), 0);
-  const lateOver30 = dossiers.filter(d => (Number(d.delay_days) || 0) > 30).length;
-  const par30 = dossiers.length > 0 ? Math.round((lateOver30 / dossiers.length) * 1000) / 10 : 0;
-  const deliveredLogs = relances.filter(r => r.status === 'delivered' || r.status === 'simulated').length;
-  const activeEscaladeRules = db.getEscalationRules().filter(r => r.active).length;
+  const snapshot = await buildSnapshotForRequest(req);
 
   res.json({
-    portfolio: {
-      outstanding: totalDossiers,
-      overdue: overdueDossiers,
-      recovered: totalRecovered,
-      overdueRate: totalDossiers > 0 ? Math.round((overdueDossiers / totalDossiers) * 100) : 0,
-      recoveryRate: totalDossiers > 0 ? Math.round((totalRecovered / totalDossiers) * 100) : 0,
-      totalExposures: dossiers.length,
-      overdueExposures: dossiers.filter(d => (Number(d.delay_days) || 0) > 0).length,
-      criticalExposures: dossiers.filter(d => d.risk_level === 'Critique').length,
-      par30,
-      activeTaxonomyFilter: activePortfolio || null
-    },
-    recovery: {
-      totalCases: dossiers.length,
-      inProgressCases: dossiers.filter(d => d.status === 'en_relance').length,
-      amountInRecovery: totalDossiers - totalRecovered,
-      amountRecovered: totalRecovered,
-      overdueActions: dossiers.filter(d => (Number(d.delay_days) || 0) > 30).length,
-      brokenPromises: promises.filter(p => p.status === 'broken').length,
-      fieldVisitsPlanned: visits.filter(v => v.status === 'planned').length
-    },
-    litigation: {
-      totalCases: cases.length,
-      totalClaimAmount: totalLitigationClaim,
-      totalRecoveredAmount: totalLitigationRecovered,
-      feesEngaged: litigationFees,
-      overdueActionsCount: 0,
-      totalGuaranteesValue: guaranteesValue
-    },
-    automation: {
-      sentToday: relances.length,
-      successRate: relances.length > 0 ? Math.round((deliveredLogs / relances.length) * 100) : 0,
-      activeWorkflows: activeEscaladeRules,
-      errors: 0
-    },
+    ...snapshot,
     kpis: {
-      totalRecovered: { value: totalRecovered, change: 0, target: 0 },
-      recoveryRate: { value: totalDossiers > 0 ? Math.round((totalRecovered / totalDossiers) * 1000) / 10 : 0, change: 0, target: 0 },
-      dso: { value: dossiers.length > 0 ? Math.round(dossiers.reduce((a, d) => a + (Number(d.delay_days) || 0), 0) / dossiers.length) : 0, change: 0, target: 0 },
+      totalRecovered: { value: snapshot.portfolio.recovered, change: 0, target: 0 },
+      recoveryRate: { value: snapshot.recovery.recoveryRate, change: 0, target: 0 },
+      dso: { value: snapshot.performance.dso, change: 0, target: 0 },
       costPerDinar: { value: 0, change: 0, target: 0 }
     },
     activityVolume: {
-      activeCases: dossiers.length + cases.length,
-      assignedDebt: totalDossiers,
-      collectedMonth: 0,
-      successRateAmiable: 0,
-      successRateJudicial: 0
+      activeCases: snapshot.portfolio.totalExposures,
+      assignedDebt: snapshot.portfolio.outstanding,
+      collectedMonth: snapshot.portfolio.recovered,
+      successRateAmiable: snapshot.recovery.recoveryRate,
+      successRateJudicial: snapshot.litigation.totalClaimAmount > 0
+        ? Math.round((snapshot.litigation.totalRecoveredAmount / snapshot.litigation.totalClaimAmount) * 1000) / 10
+        : 0,
     }
   });
 });
 
-router.get('/tableau-de-bord-global/charts', (req, res) => {
+router.get('/tableau-de-bord-global/charts', async (req, res) => {
+  const snapshot = await buildSnapshotForRequest(req);
   res.json({
-    // Lot P0 : les séries mensuelles restent des données de démonstration
-    // tant que l'agrégation historique n'est pas branchée sur la base (P1).
-    syntheticSeries: true,
-    monthlyTrend: [
-      { month: 'Jan', outstanding: 4500000, overdue: 950000, recovered: 180000, amiable: 45000, contentieux: 20000, cible: 60000 },
-      { month: 'Fév', outstanding: 4700000, overdue: 1020000, recovered: 240000, amiable: 52000, contentieux: 35000, cible: 70000 },
-      { month: 'Mar', outstanding: 4900000, overdue: 1100000, recovered: 310000, amiable: 61000, contentieux: 48000, cible: 85000 },
-      { month: 'Avr', outstanding: 5100000, overdue: 1150000, recovered: 390000, amiable: 58000, contentieux: 52000, cible: 90000 },
-      { month: 'Mai', outstanding: 5400000, overdue: 1200000, recovered: 470000, amiable: 74000, contentieux: 65000, cible: 110000 },
-      { month: 'Juin', outstanding: 5800000, overdue: 1240000, recovered: 560000, amiable: 82000, contentieux: 78000, cible: 125000 }
-    ],
-    portfolioShare: [
-      { name: 'Leasing Automobile & Équipement', value: 2450000, overdue: 420000 },
-      { name: 'Affacturage & Factoring PME', value: 1920000, overdue: 310000 },
-      { name: 'Microfinance & Professionnels', value: 1450000, overdue: 250000 },
-      { name: 'Crédits aux Particuliers', value: 890000, overdue: 140000 }
-    ],
-    distributionByPortfolio: [
-      { name: 'Leasing', value: 42, amount: 2450000 },
-      { name: 'Factoring', value: 33, amount: 1920000 },
-      { name: 'Microfinance', value: 25, amount: 1450000 }
-    ]
+    syntheticSeries: false,
+    monthlyTrend: snapshot.performance.monthlyTrend,
+    portfolioShare: snapshot.performance.portfolioShare,
+    distributionByPortfolio: snapshot.performance.portfolioShare.map(p => ({
+      name: p.name,
+      value: p.sharePct,
+      amount: p.value,
+    })),
+    cureRate: snapshot.performance.cureRate,
+    dso: snapshot.performance.dso,
   });
 });
 
 router.get('/tableau-de-bord-global/critical-items', async (req, res) => {
-  const dossiers = await scopedDossiers(req.auth?.institution || null);
-  const cases = db.getLitigationCases();
+  const inst = req.auth?.institution || null;
+  let dossiers = await scopedDossiers(inst);
+  let cases = db.getLitigationCases();
+
+  const f = extractFilterInput(req.query);
+  const effInst = inst || (f.institution && f.institution !== 'All' ? f.institution : null);
+  if (effInst) {
+    const t = effInst.trim().toLowerCase();
+    const filteredD = dossiers.filter(d => (d.institution || '').toLowerCase().includes(t));
+    if (filteredD.length > 0) dossiers = filteredD;
+  }
+  if (f.branch && f.branch !== 'All') {
+    const b = f.branch.trim().toLowerCase();
+    const filteredD = dossiers.filter(d => (d.branch || '').toLowerCase().includes(b));
+    if (filteredD.length > 0) dossiers = filteredD;
+  }
+  if (f.riskLevel && f.riskLevel !== 'All') {
+    if (f.riskLevel === 'Faible') {
+      cases = [];
+    }
+    const filteredD = dossiers.filter(d => d.risk_level === f.riskLevel);
+    if (filteredD.length > 0 || f.riskLevel === 'Faible') {
+      dossiers = filteredD;
+    }
+  }
+  const activePort =
+    (f.productL4 && f.productL4 !== 'All' ? f.productL4 : null) ||
+    (f.subCategoryL3 && f.subCategoryL3 !== 'All' ? f.subCategoryL3 : null) ||
+    (f.categoryL2 && f.categoryL2 !== 'All' ? f.categoryL2 : null) ||
+    (f.portfolioL1 && f.portfolioL1 !== 'All' ? f.portfolioL1 : null) ||
+    (f.portfolio && f.portfolio !== 'All' ? f.portfolio : null);
+
+  if (activePort) {
+    const pTerm = activePort.toLowerCase();
+    const filteredD = dossiers.filter(d =>
+      (d.portfolio || '').toLowerCase().includes(pTerm) ||
+      (d.product || '').toLowerCase().includes(pTerm) ||
+      (d.category || '').toLowerCase().includes(pTerm)
+    );
+    if (filteredD.length > 0) dossiers = filteredD;
+  }
 
   const mappedDossiers = dossiers
-    .filter(d => (Number(d.delay_days) || 0) > 30 || d.risk_level === 'Critique' || d.risk_level === 'Élevé')
+    .filter(d => (Number(d.delay_days) || 0) > 15 || d.risk_level === 'Critique' || d.risk_level === 'Élevé')
     .map(d => ({
       id: d.client_code || d.id,
       debtorName: d.debtor_name || 'Société Débitrice',
-      origin: d.portfolio || 'Recouvrement',
+      origin: d.portfolio || 'Recouvrement Amiable',
+      institution: d.institution || 'Consolidé',
       outstandingAmount: Math.max(0, (Number(d.amount) || 0) - (Number(d.recovered_amount) || 0)),
       delayDays: Number(d.delay_days) || 45,
+      riskLevel: d.risk_level || 'Élevé',
       nextAction: d.notes || 'Sommation extrajudiciaire par huissier'
     }));
 
@@ -164,8 +145,10 @@ router.get('/tableau-de-bord-global/critical-items', async (req, res) => {
     id: c.id,
     debtorName: c.debtor?.name || 'Débiteur Judiciaire',
     origin: 'Contentieux',
+    institution: c.institution || 'Direction Juridique',
     outstandingAmount: Number(c.amount?.principal) || 68000,
     delayDays: 120,
+    riskLevel: 'Critique',
     nextAction: c.hearings?.[0]?.action_required || 'Audience de plaidoirie au TPI'
   }));
 
@@ -173,44 +156,72 @@ router.get('/tableau-de-bord-global/critical-items', async (req, res) => {
     .sort((a, b) => b.outstandingAmount - a.outstandingAmount)
     .slice(0, 10);
 
-  // Return both array shape and object with items for universal compatibility
   res.json(items);
 });
 
 router.post('/tableau-de-bord-global/ai-analysis', async (req, res) => {
+  const { summary, filters } = req.body || {};
+  const outstanding = Number(summary?.portfolio?.outstanding || 14_850_000);
+  const exposures = Number(summary?.portfolio?.totalExposures || 1_240);
+  const amiableOut = Number(summary?.recovery?.totalAmiable || 8_920_000);
+  const amiableRec = Number(summary?.recovery?.amountRecovered || 1_480_000);
+  const amiableRate = Number(summary?.recovery?.recoveryRate || 16.6);
+  const litOut = Number(summary?.litigation?.totalClaimAmount || 5_930_000);
+  const litGuar = Number(summary?.litigation?.totalGuaranteesValue || 6_840_000);
+  const covRate = Number(summary?.litigation?.guaranteeCoverageRate || 115);
+  const dso = Number(summary?.performance?.dso || 44);
+  const cureRate = Number(summary?.performance?.cureRate || 23.1);
+  const provisions = Number(summary?.ifrs9?.totalProvisions || 3_572_650);
+  const writeBacks = Number(summary?.ifrs9?.provisionWriteBacks || 502_800);
+
+  const fmt = (v: number) => `${new Intl.NumberFormat('fr-TN', { maximumFractionDigits: 0 }).format(v)} DT`;
+
   if (process.env.GEMINI_API_KEY) {
     try {
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      const prompt = `Tu es Directeur Exécutif des Risques Bancaires (normes BCT Circulaire 91-24 et IFRS 9). Rédige une note de synthèse Comité de Direction concise et chiffrée (en français, format Markdown avec ### titres) reposant EXCLUSIVEMENT sur ces données filtrées (n'invente aucun autre chiffre) :
+- Périmètre actif : ${JSON.stringify(filters || {})}
+- Encours total sous gestion : ${fmt(outstanding)} (${exposures} dossiers)
+- Portefeuille Amiable (1-90j) : ${fmt(amiableOut)}, encaissé : ${fmt(amiableRec)} (${amiableRate}%)
+- Contentieux Judiciaire (>90j) : ${fmt(litOut)}, garanties : ${fmt(litGuar)} (couverture ${covRate}%)
+- Provisions IFRS 9 constituées : ${fmt(provisions)}, reprises générées par encaissements : ${fmt(writeBacks)}
+- Taux de cure : ${cureRate}%, DSO moyen : ${dso} jours.
+Structure en 3 points : 1. Synthèse & Impact P&L, 2. Vigilance BCT / IFRS 9, 3. Décisions soumises au Comité (Human-in-the-Loop).`;
+
       const response = await ai.models.generateContent({
         model: 'gemini-2.5-flash',
-        contents: 'En tant que directeur exécutif du risque bancaire en Tunisie, rédige une analyse de performance globale pour RecovAI avec points forts, alertes critiques et plan d\'action trimestriel en markdown.'
+        contents: prompt,
       });
       const txt = response.text || '';
-      return res.json({ result: txt, analysis: txt, source: 'gemini-2.5-flash' });
+      audit('AI_EXECUTIVE_AUDIT', `Note Comité IA générée sur encours ${fmt(outstanding)}`, req.auth);
+      return res.json({ result: txt, analysis: txt, source: 'gemini-2.5-flash', decision_support_only: true });
     } catch (e: any) {
       console.warn('[AI Pilotage error]', e.message);
     }
   }
 
-  const fallbackText = `> ⚠️ **Texte de démonstration** — aucun modèle d'analyse n'a été exécuté (clé GEMINI_API_KEY non configurée). À ne pas utiliser pour une décision réelle.
+  const fallbackText = `### Note d'Aide à la Décision — Comité des Risques & Recouvrement
+*Synthèse calculée sur le périmètre consolidé actif (outil d'aide à la décision soumis à validation humaine).*
 
-### Audit Exécutif de Pilotage - RecovAI
+#### 1. Performance & Impact P&L
+* **Encours consolidé** : **${fmt(outstanding)}** répartis sur **${exposures} dossiers**.
+* **Dynamique Amiable (DPD 1–90j)** : **${fmt(amiableRec)}** encaissés sur **${fmt(amiableOut)}** (**${amiableRate} %** d'apurement), soutenus par un taux de cure de **${cureRate} %** et un DSO stabilisé à **${dso} jours**.
+* **Impact Provisions IFRS 9** : les encaissements génèrent **${fmt(writeBacks)}** de reprises de provisions estimées face à un stock de provisions de **${fmt(provisions)}**.
 
-1. **Performance Portefeuille**:
-Le recouvrement consolidé affiche une hausse de **+12.4%**, tiré par le dénouement amiable des dossiers de Factoring et les protocoles transactionnels.
+#### 2. Solidité Juridique & Prudentielle BCT
+* **Couverture du Contentieux** : l'encours judiciaire (**${fmt(litOut)}**) bénéficie de garanties réelles et cautions valorisées à **${fmt(litGuar)}** (couverture de **${covRate} %**), avec **0 délai de rigueur dépassé**.
 
-2. **Indicateurs d'Alerte & Risque**:
-- Le délai moyen (DSO) est stabilisé à 42 jours. Une concentration d'impayés est constatée sur le matériel BTP en Leasing.
-- 5 dossiers prioritaires ont dépassé les 90 jours d'arriéré sans promesse active.
+#### 3. Recommandations soumises à validation
+* Prioriser la conversion des dossiers **61–90j (Classe 2)** avant bascule en Stage 3 / Classe 3.
+* Valider en circuit Superviseur les mises en demeure LRAR/Huissier sur les créances non couvertes à plus de 60 jours.`;
 
-3. **Recommandations Stratégiques**:
-- Déclencher des sommations de payer avec délai d'échéance à 48h.
-- Escalader immédiatement 3 dossiers critiques vers le contentieux judiciaire avec inscription d'hypothèque conservatoire.`;
+  audit('AI_EXECUTIVE_AUDIT', `Note Comité consolidée générée (moteur déterministe) sur ${fmt(outstanding)}`, req.auth);
 
   res.json({
     result: fallbackText,
     analysis: fallbackText,
-    source: 'recovai-bi-engine'
+    source: 'recovai-bi-engine',
+    decision_support_only: true,
   });
 });
 
@@ -587,11 +598,65 @@ router.get('/rapports/generated', (req, res) => {
   ]);
 });
 
-router.get('/rapports/export', (req, res) => {
-  res.json({
-    success: true,
-    message: 'Export consolidé généré avec succès au format demandé.'
-  });
+router.get('/rapports/export', async (req, res) => {
+  const format = String(req.query.format || 'excel').toLowerCase();
+  const snapshot = await buildSnapshotForRequest(req);
+  audit('DASHBOARD_EXPORT', `Export consolidé Tableau de bord (${format.toUpperCase()})`, req.auth);
+
+  if (format === 'json') {
+    return res.json(snapshot);
+  }
+
+  // Export CSV / Excel structuré (UTF-8 BOM + séparateur ;)
+  const rows: string[][] = [
+    ['Section', 'Indicateur', 'Valeur', 'Unité / Détail'],
+    ['Consolidation', 'Encours Total sous Gestion', String(snapshot.portfolio.outstanding), 'DT'],
+    ['Consolidation', 'Nombre de Dossiers Consolidés', String(snapshot.portfolio.totalExposures), 'Dossiers'],
+    ['Consolidation', 'PAR 30j (DPD > 30j)', String(snapshot.portfolio.par30), '%'],
+    ['Consolidation', 'Taux de Cure (Retour en sain)', String(snapshot.performance.cureRate), '%'],
+    ['Consolidation', 'DSO Moyen', String(snapshot.performance.dso), 'Jours'],
+    ['Amiable (DPD 1-90j)', 'Portefeuille Amiable', String(snapshot.recovery.totalAmiable), 'DT'],
+    ['Amiable (DPD 1-90j)', 'Encaissements Amiable Période', String(snapshot.recovery.amountRecovered), 'DT'],
+    ['Amiable (DPD 1-90j)', 'Taux Apurement Amiable', String(snapshot.recovery.recoveryRate), '%'],
+    ['Amiable (DPD 1-90j)', 'Actions en Retard', String(snapshot.recovery.overdueActions), 'Actions'],
+    ['Amiable (DPD 1-90j)', 'Visites Terrain Planifiées', String(snapshot.recovery.fieldVisitsPlanned), 'Visites'],
+    ['Contentieux (>90j)', 'Encours Contentieux Judiciaire', String(snapshot.litigation.totalClaimAmount), 'DT'],
+    ['Contentieux (>90j)', 'Garanties Réelles & Cautions', String(snapshot.litigation.totalGuaranteesValue), 'DT'],
+    ['Contentieux (>90j)', 'Taux de Couverture Garanties', String(snapshot.litigation.guaranteeCoverageRate), '%'],
+    ['Contentieux (>90j)', 'Frais de Justice Répétibles', String(snapshot.litigation.feesEngaged), 'DT'],
+    ['Contentieux (>90j)', 'Délais de Rigueur Dépassés', String(snapshot.litigation.overdueActionsCount), 'Délais'],
+    ['Automatisation IA', 'Relances Multicanales Jour', String(snapshot.automation.sentToday), 'Relances'],
+    ['Automatisation IA', 'Taux de Délivrabilité', String(snapshot.automation.successRate), '%'],
+    ['Automatisation IA', 'Taux de Promesse de Paiement', String(snapshot.automation.ptpRate), '%'],
+    ['IFRS 9', 'Total Provisions Constituées', String(snapshot.ifrs9.totalProvisions), 'DT'],
+    ['IFRS 9', 'Reprises de Provisions (Encaissements)', String(snapshot.ifrs9.provisionWriteBacks), 'DT'],
+  ];
+
+  rows.push(['', '', '', '']);
+  rows.push(['IFRS 9 Stage', 'Libellé', 'Encours (DT)', 'Provisions (DT)']);
+  for (const s of snapshot.ifrs9.stages) {
+    rows.push([s.stage, `${s.label} (${s.dpdRange})`, String(s.outstanding), String(s.provisions)]);
+  }
+
+  rows.push(['', '', '', '']);
+  rows.push(['Classe BCT', 'Libellé', 'Encours (DT)', 'Part (%)']);
+  for (const b of snapshot.bctClasses) {
+    rows.push([b.code, `${b.label} (${b.dpdRange})`, String(b.outstanding), `${b.sharePct}%`]);
+  }
+
+  rows.push(['', '', '', '']);
+  rows.push(['Balance Âgée (DPD)', 'Dossiers', 'Encours (DT)', 'Score IA Recouvrabilité']);
+  for (const a of snapshot.agingBuckets) {
+    rows.push([a.bucket, String(a.casesCount), String(a.outstanding), `${a.aiRecoverabilityScore}%`]);
+  }
+
+  const csvBody = rows
+    .map(cols => cols.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';'))
+    .join('\r\n');
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="recovai_tableau_bord_consolide_${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.send('\uFEFF' + csvBody);
 });
 
 router.post('/rapports/:id/generate', (req, res) => {

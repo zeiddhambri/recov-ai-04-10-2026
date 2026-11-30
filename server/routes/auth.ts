@@ -186,4 +186,98 @@ router.get('/policy', (req, res) => {
   });
 });
 
+const demoSwitchSchema = z.object({
+  persona: z.enum(['directeur', 'superviseur', 'agent']),
+});
+
+const DEMO_PERSONAS: Record<'directeur' | 'superviseur' | 'agent', {
+  id: string;
+  email: string;
+  name: string;
+  title: string;
+  role: 'admin' | 'manager' | 'agent';
+}> = {
+  directeur: {
+    id: 'demo-persona-directeur',
+    email: 'admin@recovai.tn',
+    name: 'Directeur des Risques',
+    title: 'Directeur des Risques / Admin',
+    role: 'admin',
+  },
+  superviseur: {
+    id: 'demo-persona-superviseur',
+    email: 'directeur@recovai.tn',
+    name: 'Superviseur Recouvrement & Contentieux',
+    title: 'Superviseur Recouvrement & Contentieux',
+    role: 'manager',
+  },
+  agent: {
+    id: 'demo-persona-agent',
+    email: 'agent@recovai.tn',
+    name: 'Chargé de Recouvrement / Juriste',
+    title: 'Chargé de Recouvrement / Juriste',
+    role: 'agent',
+  },
+};
+
+// POST /api/auth/demo-switch — bascule de profil exécutif pour démonstration Comité (session démo uniquement)
+router.post('/demo-switch', requireAuth, validate(demoSwitchSchema), async (req, res) => {
+  const auth = req.auth!;
+  const isDemoCapable =
+    process.env.ALLOW_DEMO_TOKEN === '1' ||
+    process.env.NODE_ENV !== 'production';
+  const isDemoAccount =
+    auth.iss === 'recovai-demo' ||
+    auth.email.endsWith('@recovai.tn');
+
+  if (!isDemoCapable || !isDemoAccount) {
+    return res.status(403).json({
+      error: 'La bascule rapide de profil est réservée aux instances de démonstration.',
+      code: 'DEMO_SWITCH_FORBIDDEN',
+    });
+  }
+
+  const personaKey = req.body.persona as keyof typeof DEMO_PERSONAS;
+  const target = DEMO_PERSONAS[personaKey];
+  const { token, expiresAt } = signShortToken({
+    id: target.id,
+    email: target.email,
+    name: target.name,
+    role: target.role,
+    institution: null,
+    mfaVerified: true,
+    amr: ['demo', 'switch'],
+  });
+
+  audit(
+    'DEMO_ROLE_SWITCH',
+    `Bascule de profil démonstration vers « ${target.title} » (${target.role}) par ${auth.email}`,
+    { email: auth.email, role: auth.role }
+  );
+  await getRepository().appendAudit({
+    action: 'DEMO_ROLE_SWITCH',
+    details: `Bascule vers ${target.title} (${target.role})`,
+    actorEmail: target.email,
+    actorRole: target.role,
+    actorId: target.id,
+    entityType: 'session',
+    entityId: personaKey,
+  });
+
+  res.json({
+    token,
+    expiresAt,
+    persona: personaKey,
+    user: {
+      id: target.id,
+      email: target.email,
+      name: target.name,
+      role: target.role,
+      institution: null,
+      persona: personaKey,
+      title: target.title,
+    },
+  });
+});
+
 export default router;

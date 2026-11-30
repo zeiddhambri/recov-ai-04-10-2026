@@ -5,11 +5,15 @@ import { supabase } from '@/integrations/supabase/client';
 export const DEMO_MODE_ALLOWED = import.meta.env.VITE_DEMO_MODE === '1';
 const SUPABASE_CONFIGURED = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_URL.trim() !== '');
 
+export type DemoPersona = 'directeur' | 'superviseur' | 'agent';
+
 export interface LiteUser {
   id: string;
   email: string;
   name: string;
   role: 'admin' | 'manager' | 'agent';
+  persona?: DemoPersona;
+  title?: string;
 }
 
 interface StoredAuth {
@@ -50,10 +54,12 @@ type AuthContextValue = {
   user: User | LiteUser | null;
   session: Session | null;
   role: 'admin' | 'manager' | 'agent';
+  activePersona: DemoPersona;
   loading: boolean;
   signOut: () => Promise<void>;
   signInWithToken: (token: string, user: LiteUser, expiresAt: number) => void;
   refreshSession: () => Promise<boolean>;
+  switchDemoRole: (persona: DemoPersona) => Promise<LiteUser>;
   /** Uniquement disponible lorsque VITE_DEMO_MODE=1 — jamais en build « production ». */
   signInWithDemo: (email: string, name?: string) => void;
 };
@@ -113,9 +119,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email,
       name,
       role: email.startsWith('admin') ? 'admin' : 'agent',
+      persona: email.startsWith('admin') ? 'directeur' : 'agent',
     };
     storeAuth({ token: 'demo-mode-token', user: liteUser, expiresAt: Date.now() + 4 * 3600_000 });
     setUser(liteUser);
+  };
+
+  const switchDemoRole = async (persona: DemoPersona): Promise<LiteUser> => {
+    const stored = readStoredAuth();
+    if (!stored?.token) {
+      throw new Error('Session requise pour changer de profil.');
+    }
+    const res = await fetch('/api/auth/demo-switch', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${stored.token}`,
+      },
+      body: JSON.stringify({ persona }),
+    });
+    const data = await res.json().catch(() => ({}) as any);
+    if (!res.ok) {
+      throw new Error(data?.error || 'Impossible de basculer le profil.');
+    }
+    storeAuth({ token: data.token, user: data.user, expiresAt: data.expiresAt });
+    setUser(data.user);
+    setSession(null);
+    return data.user as LiteUser;
   };
 
   const refreshSession = async (): Promise<boolean> => {
@@ -168,9 +198,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const role =
     (user && 'role' in (user as any) ? (user as any).app_metadata?.role ?? (user as LiteUser).role : undefined) as AuthContextValue['role'] | undefined;
+  const effectiveRole: AuthContextValue['role'] = role ?? 'agent';
+  const activePersona: DemoPersona =
+    (user as LiteUser | null)?.persona ||
+    (effectiveRole === 'admin' ? 'directeur' : effectiveRole === 'manager' ? 'superviseur' : 'agent');
 
   return (
-    <AuthContext.Provider value={{ user, session, role: role ?? 'agent', loading, signOut, signInWithDemo, signInWithToken, refreshSession }}>
+    <AuthContext.Provider value={{ user, session, role: effectiveRole, activePersona, loading, signOut, signInWithDemo, signInWithToken, refreshSession, switchDemoRole }}>
       {children}
     </AuthContext.Provider>
   );

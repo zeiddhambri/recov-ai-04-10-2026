@@ -8,11 +8,11 @@ import {
   ShieldAlert, Gavel, Scale, Shield, Receipt, FolderPlus,
   Zap, Sliders, Smartphone, Workflow,
   Users, Settings, Cable, Database, KeyRound,
-  ShieldCheck, LogOut, ChevronDown, ChevronRight,
+  ShieldCheck, LogOut, ChevronDown,
   Brain, Moon, Sun, Monitor, Award
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, DemoPersona } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { toast } from '@/hooks/use-toast';
 import { api } from '@/services/api';
@@ -85,7 +85,7 @@ const sidebarGroups: SidebarGroup[] = [
   },
   {
     id: 'credit_ifrs9',
-    title: "Octroi & IFRS 9",
+    title: 'Octroi & IFRS 9',
     icon: Brain,
     items: [
       { name: 'Nouveau Dossier', icon: CheckCircle2, path: '/credit-ifrs9/nouveau' },
@@ -121,12 +121,18 @@ const sidebarGroups: SidebarGroup[] = [
   }
 ];
 
+const PERSONA_LABELS: Record<DemoPersona, string> = {
+  directeur: 'Directeur des Risques',
+  superviseur: 'Superviseur Recouvrement',
+  agent: 'Chargé / Juriste',
+};
+
 export default function AppSidebar() {
-  const { user, signOut } = useAuth();
+  const { user, role, activePersona, switchDemoRole, signOut } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [switchingRole, setSwitchingRole] = useState(false);
 
-  // State to track expanded groups
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     pilotage: true,
     portefeuilles: true,
@@ -137,7 +143,6 @@ export default function AppSidebar() {
     administration: false,
   });
 
-  // Expand a group automatically if one of its items is currently active
   useEffect(() => {
     sidebarGroups.forEach((group) => {
       const hasActiveItem = group.items.some((item) => {
@@ -160,8 +165,28 @@ export default function AppSidebar() {
 
   const handleSignOut = async () => {
     await signOut();
-    toast({ title: 'Déconnexion', description: 'À bientôt.' });
+    toast({ title: 'Déconnexion', description: 'Session clôturée.' });
     navigate('/', { replace: true });
+  };
+
+  const handlePersonaChange = async (persona: DemoPersona) => {
+    if (persona === activePersona || switchingRole) return;
+    setSwitchingRole(true);
+    try {
+      const updated = await switchDemoRole(persona);
+      toast({
+        title: 'Profil actif mis à jour',
+        description: `Vue active : ${updated.title || PERSONA_LABELS[persona]}`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Changement de profil indisponible',
+        description: err?.message || 'Réservé aux sessions de démonstration.',
+        variant: 'destructive',
+      });
+    } finally {
+      setSwitchingRole(false);
+    }
   };
 
   const toggleGroup = (groupId: string) => {
@@ -180,12 +205,11 @@ export default function AppSidebar() {
         location.hash.toLowerCase().includes(item.tab.toLowerCase())
       );
     }
-    // Also if we are on the page, but no search param is set, highlight the default item
     const otherTabsOnSamePage = sidebarGroups
       .flatMap((g) => g.items)
       .filter((i) => i.path === item.path && i.tab);
-    
-    const hasAnyTabActive = otherTabsOnSamePage.some((i) => 
+
+    const hasAnyTabActive = otherTabsOnSamePage.some((i) =>
       location.search.toLowerCase().includes(i.tab?.toLowerCase() || '') ||
       location.hash.toLowerCase().includes(i.tab?.toLowerCase() || '')
     );
@@ -198,8 +222,14 @@ export default function AppSidebar() {
   };
 
   const { theme, resolvedTheme, setTheme, toggleTheme } = useTheme();
-  const displayName = (user?.user_metadata as { full_name?: string } | undefined)?.full_name || user?.email || 'Utilisateur';
-  const initial = (displayName[0] || 'U').toUpperCase();
+  const displayName =
+    (user as any)?.title ||
+    (user?.user_metadata as { full_name?: string } | undefined)?.full_name ||
+    (user as any)?.name ||
+    user?.email ||
+    'Directeur des Risques';
+  const emailLabel = user?.email || 'directeur@recovai.tn';
+  const initial = (displayName[0] || 'R').toUpperCase();
 
   const [paymentAlertCount, setPaymentAlertCount] = useState<number>(0);
 
@@ -225,81 +255,88 @@ export default function AppSidebar() {
     };
   }, [user, location.pathname]);
 
+  const roleBadgeLabel =
+    role === 'admin' ? 'Admin · Risques' : role === 'manager' ? 'Superviseur' : 'Opérationnel';
+
   return (
-    <aside className="w-64 h-screen bg-navy text-white flex flex-col border-r border-white/5 fixed left-0 top-0 z-50">
-      <div className="p-6 shrink-0">
-        <Link to="/" className="flex items-center gap-2 hover:opacity-85 transition-opacity">
-          <span className="text-crimson text-2xl">✦</span>
-          <div className="leading-none">
-            <div className="font-serif-display text-2xl text-white tracking-tight">RecovAI</div>
-          </div>
-        </Link>
-        <div className="mt-2 flex items-center justify-between gap-2 px-2 py-1.5 bg-white/5 rounded-lg border border-white/10">
-          <div className="flex items-center gap-1.5">
-            <ShieldCheck size={14} className="text-gold" />
-            <span className="text-[10px] uppercase font-black tracking-widest text-white/60">Admin Portal</span>
-          </div>
-          {/* Quick theme indicator toggle */}
+    <aside className="w-72 h-screen bg-white dark:bg-[#0B1220] text-slate-900 dark:text-slate-100 flex flex-col border-r border-slate-200 dark:border-slate-800 fixed left-0 top-0 z-50 transition-colors duration-200 no-print">
+      {/* Header Marque & Portail */}
+      <div className="px-5 pt-5 pb-4 shrink-0 border-b border-slate-100 dark:border-slate-800/80">
+        <div className="flex items-center justify-between gap-2">
+          <Link to="/" className="flex items-center gap-2 hover:opacity-85 transition-opacity">
+            <span className="text-crimson text-xl leading-none">✦</span>
+            <span className="font-display text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+              RecovAI
+            </span>
+          </Link>
           <button
             onClick={toggleTheme}
             title={`Basculer le thème (Actuel: ${resolvedTheme === 'dark' ? 'Sombre' : 'Clair'})`}
-            className="p-1 rounded-md hover:bg-white/10 text-white/70 hover:text-white transition-colors"
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
           >
-            {resolvedTheme === 'dark' ? <Moon size={13} className="text-amber-400" /> : <Sun size={13} className="text-amber-300" />}
+            {resolvedTheme === 'dark' ? <Moon size={14} className="text-amber-400" /> : <Sun size={14} className="text-amber-500" />}
           </button>
+        </div>
+
+        <div className="mt-3 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <ShieldCheck size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Portail Institutionnel</span>
+          </span>
+          <span className="font-mono text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+            {roleBadgeLabel}
+          </span>
         </div>
       </div>
 
-      {/* Sidebar Navigation */}
-      <div className="flex-1 overflow-y-auto px-4 py-2 space-y-4 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent">
-        {/* Accueil Link */}
-        <div className="space-y-1">
+      {/* Navigation */}
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700 scrollbar-track-transparent">
+        <div>
           <Link
             to="/"
             className={cn(
-              "flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all group",
-              location.pathname === '/' 
-                ? "bg-sky text-white shadow-lg shadow-sky/20" 
-                : "text-white/65 hover:text-white hover:bg-white/5"
+              'flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors',
+              location.pathname === '/'
+                ? 'bg-slate-900 text-white dark:bg-blue-600 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
             )}
           >
-            <Home size={16} className={cn("transition-colors", location.pathname === '/' ? "text-white" : "group-hover:text-sky")} />
-            Accueil
+            <Home size={15} className="shrink-0" />
+            <span>Accueil</span>
           </Link>
         </div>
 
-        {/* Collapsible Menu Groups */}
         {sidebarGroups.map((group) => {
           const GroupIcon = group.icon;
           const isExpanded = expandedGroups[group.id];
           const isActive = isGroupActive(group);
-          
+
           return (
             <div key={group.id} className="space-y-1">
               <button
                 onClick={() => toggleGroup(group.id)}
                 className={cn(
-                  "w-full flex items-center justify-between px-4 py-2 rounded-xl text-xs font-bold transition-all group/btn",
+                  'w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors text-left',
                   isActive
-                    ? "text-blue-400 bg-blue-500/10 font-extrabold border border-blue-500/20"
-                    : "text-white/55 hover:text-white hover:bg-white/5"
+                    ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/10'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
                 )}
               >
-                <div className="flex items-center gap-3">
-                  <GroupIcon size={16} className={cn("transition-colors", isActive ? "text-blue-400" : "group-hover/btn:text-blue-400")} />
-                  <span>{group.title}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <GroupIcon size={15} className={cn('shrink-0', isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-400')} />
+                  <span className="leading-snug">{group.title}</span>
                 </div>
                 <ChevronDown
                   size={14}
                   className={cn(
-                    "transition-transform text-white/45 group-hover/btn:text-white",
-                    isExpanded ? "rotate-180" : "rotate-0"
+                    'shrink-0 transition-transform text-slate-400',
+                    isExpanded ? 'rotate-180' : 'rotate-0'
                   )}
                 />
               </button>
 
               {isExpanded && (
-                <div className="pl-4 ml-2 border-l border-white/5 space-y-1 mt-1 transition-all duration-300">
+                <div className="pl-3 ml-2.5 border-l border-slate-200 dark:border-slate-800 space-y-0.5 mt-1">
                   {group.items.map((item, itemIdx) => {
                     const ItemIcon = item.icon;
                     const active = isSubItemActive(item);
@@ -310,24 +347,24 @@ export default function AppSidebar() {
                         key={itemIdx}
                         to={item.tab ? `${item.path}?tab=${item.tab}` : item.path}
                         className={cn(
-                          "flex items-center gap-2.5 px-3 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200",
+                          'flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11.5px] font-medium transition-colors',
                           active
-                            ? "bg-white/10 text-white font-bold border border-white/15 shadow-sm"
-                            : "text-white/60 hover:text-white hover:bg-white/5"
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-950 dark:text-white font-semibold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                         )}
                       >
                         <ItemIcon
                           size={14}
                           className={cn(
-                            "shrink-0 transition-colors",
-                            active ? "text-blue-400" : "text-white/45"
+                            'shrink-0',
+                            active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'
                           )}
                         />
-                        <span className="truncate">{item.name}</span>
+                        <span className="leading-tight break-words">{item.name}</span>
                         {isPaymentsAlertItem && paymentAlertCount > 0 && (
                           <span
                             title={`${paymentAlertCount} paiement(s) en attente de validation ou rejeté(s)`}
-                            className="ml-auto min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm"
+                            className="ml-auto min-w-[18px] h-[18px] px-1.5 rounded-md bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0"
                           >
                             {paymentAlertCount}
                           </span>
@@ -342,55 +379,91 @@ export default function AppSidebar() {
         })}
       </div>
 
-      <div className="p-4 border-t border-white/5 shrink-0 space-y-3">
-        {/* Theme mode switcher */}
-        <div className="bg-white/5 p-1 rounded-xl flex items-center justify-between text-xs">
+      {/* Footer Thème + Profil Utilisateur lisible sans troncature */}
+      <div className="p-3.5 border-t border-slate-200 dark:border-slate-800 shrink-0 space-y-2.5 bg-slate-50/70 dark:bg-slate-900/50">
+        {/* Sélecteur Clair / Sombre / Auto */}
+        <div className="bg-slate-200/70 dark:bg-slate-800 p-1 rounded-lg flex items-center justify-between text-[11px]">
           <button
             onClick={() => setTheme('light')}
             className={cn(
-              "flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg font-medium transition-all",
-              theme === 'light' ? "bg-white text-charcoal shadow-sm font-bold" : "text-white/60 hover:text-white"
+              'flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md font-medium transition-colors',
+              theme === 'light'
+                ? 'bg-white text-slate-900 shadow-sm font-semibold'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
             title="Thème Clair"
           >
-            <Sun size={13} className={theme === 'light' ? 'text-amber-500' : ''} />
-            <span className="text-[11px]">Clair</span>
+            <Sun size={12} className={theme === 'light' ? 'text-amber-500' : ''} />
+            <span>Clair</span>
           </button>
           <button
             onClick={() => setTheme('dark')}
             className={cn(
-              "flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg font-medium transition-all",
-              theme === 'dark' ? "bg-white/20 text-white shadow-sm font-bold" : "text-white/60 hover:text-white"
+              'flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md font-medium transition-colors',
+              theme === 'dark'
+                ? 'bg-slate-950 text-white shadow-sm font-semibold'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
             title="Thème Sombre"
           >
-            <Moon size={13} className={theme === 'dark' ? 'text-amber-400' : ''} />
-            <span className="text-[11px]">Sombre</span>
+            <Moon size={12} className={theme === 'dark' ? 'text-amber-400' : ''} />
+            <span>Sombre</span>
           </button>
           <button
             onClick={() => setTheme('system')}
             className={cn(
-              "flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg font-medium transition-all",
-              theme === 'system' ? "bg-white/20 text-white shadow-sm font-bold" : "text-white/60 hover:text-white"
+              'flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md font-medium transition-colors',
+              theme === 'system'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm font-semibold'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             )}
             title="Thème Système (Auto)"
           >
-            <Monitor size={13} />
-            <span className="text-[11px]">Auto</span>
+            <Monitor size={12} />
+            <span>Auto</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-3 px-3 py-2.5 bg-white/5 rounded-2xl">
-          <div className="w-8 h-8 rounded-full bg-sky/20 flex items-center justify-center text-sky font-bold text-xs shrink-0">{initial}</div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-xs font-bold truncate">{displayName}</span>
-            <span className="text-[9px] text-white/40 truncate">{user?.email}</span>
+        {/* Carte Profil Utilisateur & Bascule rapide Comité */}
+        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 space-y-2">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-blue-600/10 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 flex items-center justify-center font-bold text-xs shrink-0">
+              {initial}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                {displayName}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight break-all mt-0.5">
+                {emailLabel}
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-700/70">
+            <label htmlFor="sidebar-role-switcher" className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+              Profil de démonstration
+            </label>
+            <select
+              id="sidebar-role-switcher"
+              value={activePersona}
+              disabled={switchingRole}
+              onChange={(e) => handlePersonaChange(e.target.value as DemoPersona)}
+              className="w-full text-[11px] font-medium rounded-md px-2 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            >
+              <option value="directeur">Directeur des Risques / Admin</option>
+              <option value="superviseur">Superviseur Recouvrement & Contentieux</option>
+              <option value="agent">Chargé de Recouvrement / Juriste</option>
+            </select>
           </div>
         </div>
 
-        <button onClick={handleSignOut} className="w-full flex items-center gap-3 px-4 py-2 rounded-xl text-xs font-semibold text-red-400 hover:bg-red-400/10 transition-all cursor-pointer">
-          <LogOut size={16} />
-          Déconnexion
+        <button
+          onClick={handleSignOut}
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
+        >
+          <LogOut size={15} />
+          <span>Déconnexion</span>
         </button>
       </div>
     </aside>

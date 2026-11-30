@@ -224,7 +224,22 @@ export const api = {
       const query = new URLSearchParams(params || {}).toString();
       return getJson(`/api/pilotage/tableau-de-bord-global/summary${query ? `?${query}` : ''}`);
     },
-    getDashboardCharts: async () => getJson('/api/pilotage/tableau-de-bord-global/charts')
+    getDashboardCharts: async (params?: Record<string, string>) => {
+      const query = new URLSearchParams(params || {}).toString();
+      return getJson(`/api/pilotage/tableau-de-bord-global/charts${query ? `?${query}` : ''}`);
+    },
+    getCriticalItems: async (params?: Record<string, string>) => {
+      const query = new URLSearchParams(params || {}).toString();
+      return getJson(`/api/pilotage/tableau-de-bord-global/critical-items${query ? `?${query}` : ''}`);
+    },
+    runAiAnalysis: async (payload: { summary: any; filters: any }) =>
+      postJson('/api/pilotage/tableau-de-bord-global/ai-analysis', payload),
+    exportDashboardExcel: async (params?: Record<string, string>) => {
+      const query = new URLSearchParams({ ...(params || {}), format: 'excel' }).toString();
+      const res = await request(`/api/pilotage/rapports/export?${query}`);
+      if (!res.ok) throw new Error('Échec de l’export Excel consolidé');
+      return res.text();
+    },
   },
 
   recouvrement: {
