@@ -5,6 +5,7 @@ import { db } from '../db/dataStore';
 import { getRepository, scopedDossiers, type ActorRef } from '../db/repo';
 import { validate } from '../validation';
 import { sendViaProvider } from '../lib/communication';
+import { syncLitigationOnValidatedPayment } from '../lib/litigationSync';
 import crypto from 'crypto';
 
 const router = Router();
@@ -820,6 +821,14 @@ router.post('/payments', validate(createPaymentSchema), async (req: Request, res
     const nextDossierStatus = nextRecovered >= totalDue ? 'paye' : 'partiellement_paye';
     await repo.patchDossier(String(dossier.id), { recovered_amount: nextRecovered, status: nextDossierStatus }, actor, null);
     syncPromisesOnReconciledPayment(String(dossier.id), amount, nextRecovered, totalDue);
+    syncLitigationOnValidatedPayment({
+      dossierId: String(dossier.id),
+      clientCode: dossier.client_code,
+      amount,
+      reference: newPayment.bankRef,
+      paymentId: newPayment.id,
+      paidAt: newPayment.paidAt,
+    });
   }
 
   db.save();
@@ -869,6 +878,14 @@ router.patch('/payments/:id/reconcile', validate(reconcileSchema), async (req: R
       }, actor, null);
     }
     syncPromisesOnReconciledPayment(String(payment.dossierId), Number(payment.amount), nextRecovered, totalDue);
+    syncLitigationOnValidatedPayment({
+      dossierId: String(payment.dossierId),
+      clientCode: payment.clientCode,
+      amount: Number(payment.amount),
+      reference: payment.bankRef || payment.id,
+      paymentId: payment.id,
+      paidAt: payment.paidAt,
+    });
   } else {
     const currentRecovered = roundMillimes(Number(dossier?.recovered_amount) || 0);
     const totalDue = roundMillimes(Number(dossier?.amount) || payment.dossierTotalDue || payment.amount);

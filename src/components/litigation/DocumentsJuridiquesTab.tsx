@@ -1,494 +1,355 @@
 import { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  FileText, Search, Plus, CheckCircle, AlertTriangle, 
-  XSquare, Trash2, Eye, ShieldAlert, BadgeHelp, Upload 
+import {
+  FileText, Sparkles, Upload, ShieldCheck, AlertTriangle, Printer,
+  Loader2, Plus, X, FolderArchive
 } from 'lucide-react';
-import { LegalDocument, LitigationStore, LegalCase } from '@/lib/litigation-store';
 import { cn } from '@/lib/utils';
+import { api } from '@/services/api';
+import { toast } from '@/hooks/use-toast';
+import { LitigationTabProps, DOC_CATEGORIES, fmtDate, fmtTnd } from './types';
 
-interface DocumentsJuridiquesTabProps {
-  onRefreshAll: () => void;
-  userEmail?: string;
-}
+export default function DocumentsJuridiquesTab({ workspace, onRefresh }: LitigationTabProps) {
+  const { documents, cases } = workspace;
 
-const DOC_TYPES: Record<string, string> = {
-  loan_contract: 'Contrat de prêt / ligne',
-  leasing_contract: 'Contrat de Leasing matériel',
-  factoring_assignment: 'Bordereau de cession Factoring',
-  invoice: 'Facture impayée certifiée',
-  repayment_schedule: 'Tableau d\'amortissement initial',
-  payment_history: 'Relevé historique de compte',
-  reminder_history: 'Historique des lettres de rappel',
-  formal_notice: 'Mise en demeure exploit huissier',
-  client_id_document: 'Pièce d\'identité / Statuts STE',
-  collateral_document: 'Titre de propriété / Hypothèque',
-  guarantor_agreement: 'Acte de caution solidaire',
-  court_filing: 'Copie requête enregistrée au greffe',
-  court_summons: 'Assignation à comparaître signifiée',
-  judgment: 'Copie officielle du Jugement rendu',
-  enforcement_order: 'Titre exécutoire certifié conforme',
-  bailiff_report: 'Procès-verbal d\'huissier',
-  settlement_agreement: 'Protocole transactionnel signé',
-  write_off_approval: 'Accord écrit de passage en perte'
-};
+  const [caseFilter, setCaseFilter] = useState<string>(cases[0]?.id || 'all');
+  const [catFilter, setCatFilter] = useState<string>('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [templateType, setTemplateType] = useState<'injonction_payer' | 'bordereau_pieces' | 'protocole_transactionnel' | 'mainlevee_attestation'>('injonction_payer');
+  const [pleadingPreview, setPleadingPreview] = useState<any | null>(null);
 
-const VERIF_STATUS: Record<string, { label: string; bg: string; color: string }> = {
-  missing: { label: 'Manquant', bg: 'bg-red-50 text-red-700', color: 'text-crimson' },
-  uploaded: { label: 'Reçu / À valider', bg: 'bg-amber-100 text-amber-800', color: 'text-amber-600' },
-  under_review: { label: 'En cours d\'examen', bg: 'bg-blue-50 text-blue-700', color: 'text-blue-500' },
-  verified: { label: 'Vérifié & Conforme', bg: 'bg-emerald-100 text-emerald-800', color: 'text-emerald' },
-  rejected: { label: 'Refusé / Non-conforme', bg: 'bg-crimson/15 text-crimson', color: 'text-crimson' },
-  expired: { label: 'Expiré', bg: 'bg-neutral-100 text-neutral-600', color: 'text-neutral-500' }
-};
+  // Add document modal
+  const [showAdd, setShowAdd] = useState<boolean>(false);
+  const [docCaseId, setDocCaseId] = useState<string>(cases[0]?.id || '');
+  const [docCat, setDocCat] = useState<string>('preuves_decompte');
+  const [docName, setDocName] = useState<string>('');
+  const [docVersion, setDocVersion] = useState<string>('v1.0');
+  const [docPreview, setDocPreview] = useState<string>('');
 
-export default function DocumentsJuridiquesTab({ onRefreshAll, userEmail }: DocumentsJuridiquesTabProps) {
-  const [documents, setDocuments] = useState<LegalDocument[]>(() => LitigationStore.getLegalDocuments());
-  const [legalCases] = useState<LegalCase[]>(() => LitigationStore.getLegalCases());
-
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All');
-  const [typeFilter, setTypeFilter] = useState('All');
-
-  // Modals status
-  const [selectedDoc, setSelectedDoc] = useState<LegalDocument | null>(null);
-  const [modalType, setModalType] = useState<'upload' | 'verify' | null>(null);
-
-  // Form - New Upload Document
-  const [caseId, setCaseId] = useState('');
-  const [docType, setDocType] = useState<keyof typeof DOC_TYPES>('loan_contract');
-  const [docName, setDocName] = useState('');
-  const [notes, setNotes] = useState('');
-
-  // Form - Verify
-  const [verifStatus, setVerifStatus] = useState<string>('verified');
-  const [verifNotes, setVerifNotes] = useState('');
-
-  // ─── HANDLERS ───────────────────────────────────────
-  
-  const handleUploadSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!caseId || !docName) return;
-
-    const list = [...documents];
-    const targetCase = legalCases.find(c => c.id === caseId);
-
-    const newDoc: LegalDocument = {
-      id: `DOC-${Math.floor(10000 + Math.random() * 90000)}`,
-      legal_case_id: caseId,
-      client_name: targetCase ? targetCase.client_name : "Client Inconnu",
-      document_type: docType,
-      document_name: docName,
-      required: true,
-      verified: false,
-      verification_status: 'uploaded',
-      uploaded_by: userEmail || "Juriste RecovAI",
-      uploaded_at: new Date().toISOString().slice(0, 10),
-      notes: notes
-    };
-
-    list.unshift(newDoc);
-    LitigationStore.saveLegalDocuments(list);
-    setDocuments(list);
-
-    LitigationStore.logAction(
-      userEmail || 'user@recovai.com', 
-      'Dépôt document', 
-      `Téléchargement du document "${DOC_TYPES[docType]}" (${docName}) pour le cas ${caseId}`
-    );
-
-    // Reset
-    setCaseId('');
-    setDocName('');
-    setNotes('');
-    setModalType(null);
-    onRefreshAll();
-  };
-
-  const handleVerifySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedDoc) return;
-
-    const list = [...documents];
-    const index = list.findIndex(d => d.id === selectedDoc.id);
-    if (index === -1) return;
-
-    list[index].verification_status = verifStatus as any;
-    list[index].verified = verifStatus === 'verified';
-    list[index].verified_by = userEmail || 'Juriste Expert';
-    list[index].verified_at = new Date().toISOString().slice(0, 10);
-    if (verifNotes) {
-      list[index].notes = verifNotes;
-    }
-
-    // Adapt case missing docs counts
-    const legalCasesList = LitigationStore.getLegalCases();
-    const caseIdx = legalCasesList.findIndex(c => c.id === selectedDoc.legal_case_id);
-    if (caseIdx !== -1) {
-      // recount missing docs
-      const caseDocs = list.filter(d => d.legal_case_id === selectedDoc.legal_case_id);
-      const missingCount = caseDocs.filter(d => d.verification_status === 'missing' || d.verification_status === 'rejected').length;
-      legalCasesList[caseIdx].missing_docs_count = missingCount;
-      LitigationStore.saveLegalCases(legalCasesList);
-    }
-
-    LitigationStore.saveLegalDocuments(list);
-    setDocuments(list);
-
-    LitigationStore.logAction(
-      userEmail || 'user@recovai.com', 
-      'Audit de conformité', 
-      `Document ${selectedDoc.id} vérifié : résultat ${verifStatus}`
-    );
-
-    // Reset
-    setSelectedDoc(null);
-    setModalType(null);
-    setVerifNotes('');
-    onRefreshAll();
-  };
-
-  const handleDeleteDoc = (id: string) => {
-    if(!window.confirm("Êtes-vous sûr de vouloir supprimer définitivement cette pièce administrative ?")) return;
-    const list = documents.filter(d => d.id !== id);
-    LitigationStore.saveLegalDocuments(list);
-    setDocuments(list);
-    LitigationStore.logAction(userEmail || 'user@recovai.com', 'Suppression document', `Destruction physique du document ID ${id}`);
-    onRefreshAll();
-  };
-
-  // ─── FILTER COMPUTATION ─────────────────────────────
-  
   const filteredDocs = useMemo(() => {
-    return documents.filter(d => {
-      const matchSearch = !search ||
-        d.client_name.toLowerCase().includes(search.toLowerCase()) ||
-        d.document_name.toLowerCase().includes(search.toLowerCase()) ||
-        d.legal_case_id.toLowerCase().includes(search.toLowerCase());
-
-      const matchStatus = statusFilter === 'All' || d.verification_status === statusFilter;
-      const matchType = typeFilter === 'All' || d.document_type === typeFilter;
-
-      return matchSearch && matchStatus && matchType;
+    return documents.filter((d) => {
+      if (caseFilter !== 'all' && d.litigationCaseId !== caseFilter) return false;
+      if (catFilter !== 'all' && d.category !== catFilter) return false;
+      return true;
     });
-  }, [documents, search, statusFilter, typeFilter]);
+  }, [documents, caseFilter, catFilter]);
 
-  const stats = useMemo(() => {
-    const total = documents.length;
-    const verified = documents.filter(d => d.verification_status === 'verified').length;
-    const pending = documents.filter(d => d.verification_status === 'uploaded' || d.verification_status === 'under_review').length;
-    const missing = documents.filter(d => d.verification_status === 'missing').length;
-    const rejected = documents.filter(d => d.verification_status === 'rejected').length;
-    return { total, verified, pending, missing, rejected };
-  }, [documents]);
+  const targetCaseId = caseFilter !== 'all' ? caseFilter : cases[0]?.id;
+
+  const handleOcr = async (docId: string) => {
+    setBusyId(docId);
+    try {
+      const res = await api.contentieux.runDocumentOcr(docId);
+      const incoh = res.document?.ocrAnalysis?.inconsistencies?.length || 0;
+      toast({
+        title: `Analyse OCR IA terminée (${res.source})`,
+        description: incoh > 0
+          ? `${incoh} incohérence(s) détectée(s) entre la pièce et le grand-livre !`
+          : 'Dates, montants et juridiction extraits sans incohérence.',
+        variant: incoh > 0 ? 'destructive' : 'default',
+      });
+      await onRefresh();
+    } catch (e: any) {
+      toast({ title: 'Erreur OCR IA', description: e?.message, variant: 'destructive' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleGenerateTemplate = async () => {
+    if (!targetCaseId) return;
+    setBusyId('template');
+    try {
+      const doc = await api.contentieux.generateLegalTemplate({
+        litigationCaseId: targetCaseId,
+        templateType,
+      });
+      toast({
+        title: 'Acte généré avec chiffres certifiés',
+        description: `${doc.name} horodaté au coffre-fort probant.`,
+      });
+      await onRefresh();
+    } catch (e: any) {
+      toast({ title: 'Génération impossible', description: e?.message, variant: 'destructive' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExportPleading = async () => {
+    if (!targetCaseId) return;
+    setBusyId('plaidoyer');
+    try {
+      const bundle = await api.contentieux.getPleadingDossier(targetCaseId);
+      setPleadingPreview(bundle);
+      toast({ title: 'Dossier de plaidoirie indexé prêt', description: `${bundle.indexedDocuments.length} pièce(s) numérotées et certifiées.` });
+    } catch (e: any) {
+      toast({ title: 'Export impossible', description: e?.message, variant: 'destructive' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAddDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docCaseId || !docName.trim()) return;
+    setBusyId('upload');
+    try {
+      await api.contentieux.createDocument({
+        litigationCaseId: docCaseId,
+        category: docCat,
+        name: docName.trim(),
+        version: docVersion,
+        rawTextPreview: docPreview.trim() || undefined,
+      });
+      toast({ title: 'Pièce archivée avec empreinte SHA-256' });
+      setShowAdd(false);
+      setDocName('');
+      setDocPreview('');
+      await onRefresh();
+    } catch (e: any) {
+      toast({ title: 'Erreur archivage', description: e?.message, variant: 'destructive' });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   return (
-    <div className="space-y-6">
-      {/* ─── KPIS CARDS ─── */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-card p-4 rounded-xl border border-border shadow-sm">
-          <p className="text-[10px] font-black uppercase text-muted-foreground">Classeur de pièces</p>
-          <p className="text-xl font-bold text-foreground mt-0.5">{stats.total}</p>
+    <div className="space-y-5">
+      {/* Controls & Dynamic Template Generator */}
+      <div className="bg-card border border-border rounded-xl p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              value={caseFilter}
+              onChange={(e) => setCaseFilter(e.target.value)}
+              className="px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground"
+            >
+              <option value="all">Tous les dossiers ({documents.length} pièces)</option>
+              {cases.map((c) => <option key={c.id} value={c.id}>{c.id} · {c.debtor?.name}</option>)}
+            </select>
+
+            <select
+              value={catFilter}
+              onChange={(e) => setCatFilter(e.target.value)}
+              className="px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground"
+            >
+              <option value="all">Toutes les catégories (7)</option>
+              {Object.entries(DOC_CATEGORIES).map(([k, label]) => (
+                <option key={k} value={k}>{label}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setShowAdd(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-secondary border border-border text-foreground hover:bg-secondary/70 cursor-pointer"
+            >
+              <Upload size={13} /> Verser pièce probante
+            </button>
+            <button
+              onClick={handleExportPleading}
+              disabled={!targetCaseId || busyId === 'plaidoyer'}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 cursor-pointer disabled:opacity-40"
+            >
+              <FolderArchive size={14} /> Dossier de plaidoirie (1 clic)
+            </button>
+          </div>
         </div>
-        <div className="bg-card p-4 rounded-xl border border-border shadow-sm border-l-emerald/50">
-          <p className="text-[10px] font-black uppercase text-emerald">Actes conformes audités</p>
-          <p className="text-xl font-bold text-emerald mt-0.5">{stats.verified}</p>
-        </div>
-        <div className="bg-card p-4 rounded-xl border border-border shadow-sm border-l-amber-500/50">
-          <p className="text-[10px] font-black uppercase text-amber-500">Documents à auditer</p>
-          <p className="text-xl font-bold text-amber-500 mt-0.5">{stats.pending}</p>
-        </div>
-        <div className="bg-card p-4 rounded-xl border border-border shadow-sm border-l-crimson/50">
-          <p className="text-[10px] font-black uppercase text-crimson">Créances sans contrat (Manquantes)</p>
-          <p className="text-xl font-bold text-crimson mt-0.5">{stats.missing}</p>
-        </div>
-        <div className="bg-card p-4 rounded-xl border border-border shadow-sm col-span-2 lg:col-span-1 border-l-red-500/50">
-          <p className="text-[10px] font-black uppercase text-red-650 font-black">Actes non-conformes rejetés</p>
-          <p className="text-xl font-bold text-red-600 mt-0.5">{stats.rejected}</p>
+
+        {/* Locked Template Generator */}
+        <div className="bg-secondary/35 border border-border rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs">
+            <span className="font-semibold text-foreground">Générateur d’actes pré-remplis (chiffres système verrouillés)</span>
+            <span className="text-muted-foreground ml-2">Cible : {targetCaseId || '—'}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={templateType}
+              onChange={(e) => setTemplateType(e.target.value as any)}
+              className="px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs text-foreground"
+            >
+              <option value="injonction_payer">Requête Injonction de payer (Art. 59 CPCC)</option>
+              <option value="bordereau_pieces">Bordereau de communication de pièces</option>
+              <option value="protocole_transactionnel">Protocole d’accord transactionnel</option>
+              <option value="mainlevee_attestation">Attestation de mainlevée (si solde = 0)</option>
+            </select>
+            <button
+              onClick={handleGenerateTemplate}
+              disabled={!targetCaseId || busyId === 'template'}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/20 border border-indigo-500/35 text-indigo-200 hover:bg-indigo-500/30 cursor-pointer"
+            >
+              {busyId === 'template' ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+              Générer & horodater
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* ─── SHIELD BANNER FOR MISSING ACTS ─── */}
-      {stats.missing > 0 && (
-        <div className="bg-gradient-to-r from-crimson/5 to-transparent border-l-4 border-crimson p-4 rounded-r-xl flex items-start gap-3">
-          <ShieldAlert className="text-crimson shrink-0" size={18} />
-          <div>
-            <h4 className="text-xs font-black uppercase tracking-wider text-crimson">Alerte de sécurité d'Audit Légal</h4>
-            <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed font-semibold">
-              Attention, {stats.missing} pièces substantielles d'activation commerciale (contrats caducs, bordereaux manquants) ne sont pas chargées ou sont marqués conformes.
-              Le tribunal rejeterait toute créance sans les originaux de contrats de crédit dument signés.
-            </p>
+      {/* Vault List */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {filteredDocs.length === 0 && (
+          <div className="md:col-span-2 bg-card border border-border rounded-xl p-8 text-center text-xs text-muted-foreground">
+            Aucune pièce juridique dans cette sélection.
+          </div>
+        )}
+        {filteredDocs.map((d) => {
+          const incoh = d.ocrAnalysis?.inconsistencies || [];
+          return (
+            <div key={d.id} className="bg-card border border-border rounded-xl p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-mono text-muted-foreground">
+                    {d.litigationCaseId} · {DOC_CATEGORIES[d.category] || d.category} · {d.version}
+                  </div>
+                  <div className="text-sm font-semibold text-foreground truncate mt-0.5 flex items-center gap-1.5">
+                    <FileText size={14} className="text-primary shrink-0" />
+                    <span className="truncate">{d.name}</span>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                    Déposé par {d.uploadedBy} le {fmtDate(d.uploadedAt)}
+                  </div>
+                </div>
+                <button
+                  onClick={() => handleOcr(d.id)}
+                  disabled={busyId === d.id}
+                  className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 hover:bg-indigo-500/25 cursor-pointer"
+                >
+                  {busyId === d.id ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                  OCR & Audit IA
+                </button>
+              </div>
+
+              <div className="text-[10px] font-mono text-muted-foreground bg-secondary/40 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2">
+                <span className="truncate">Empreinte probante : {d.timestampHash}</span>
+                <span className={d.verified ? 'text-emerald-400 shrink-0' : 'text-amber-400 shrink-0'}>
+                  {d.verified ? 'Conforme' : 'À vérifier'}
+                </span>
+              </div>
+
+              {d.rawTextPreview && (
+                <p className="text-xs text-muted-foreground line-clamp-2">{d.rawTextPreview}</p>
+              )}
+
+              {d.ocrAnalysis && (
+                <div className="bg-indigo-500/10 border border-indigo-500/25 rounded-lg p-3 space-y-1.5 text-[11px]">
+                  <div className="font-semibold text-indigo-300">Extraction OCR IA</div>
+                  <div className="text-indigo-100/90">
+                    Juridiction : {d.ocrAnalysis.jurisdiction}
+                    {d.ocrAnalysis.appealDeadline ? ` · Limite appel : ${fmtDate(d.ocrAnalysis.appealDeadline)}` : ''}
+                  </div>
+                  {d.ocrAnalysis.extractedAmounts?.length > 0 && (
+                    <div className="text-indigo-200/80 tabular-nums">
+                      Montants détectés : {d.ocrAnalysis.extractedAmounts.join(' | ')}
+                    </div>
+                  )}
+                  {incoh.length > 0 && (
+                    <div className="mt-1.5 p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-200 flex items-start gap-1.5">
+                      <AlertTriangle size={13} className="text-rose-400 shrink-0 mt-0.5" />
+                      <div>{incoh.join(' ')}</div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Pleading Bundle Preview Modal (Printable / PDF) */}
+      {pleadingPreview && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setPleadingPreview(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-card border border-border rounded-xl w-full max-w-3xl max-h-[85vh] overflow-y-auto p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div>
+                <div className="text-xs font-mono text-muted-foreground">BORDEREAU D’AUDIENCE INDEXÉ</div>
+                <h3 className="text-base font-semibold text-foreground">
+                  Dossier de plaidoirie — {pleadingPreview.litigationCase.id} ({pleadingPreview.litigationCase.debtor?.name})
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary text-primary-foreground cursor-pointer"
+                >
+                  <Printer size={13} /> Imprimer / Export PDF
+                </button>
+                <button onClick={() => setPleadingPreview(null)} className="p-1.5 text-muted-foreground hover:text-foreground cursor-pointer">
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 bg-secondary/35 border border-border rounded-xl p-3 text-xs tabular-nums">
+              <div><span className="text-muted-foreground block">Total réclamé</span><span className="font-semibold">{fmtTnd(pleadingPreview.financials.totalClaim)}</span></div>
+              <div><span className="text-muted-foreground block">Encaissé</span><span className="font-semibold text-emerald-400">{fmtTnd(pleadingPreview.financials.totalPaid)}</span></div>
+              <div><span className="text-muted-foreground block">Solde net exigible</span><span className="font-bold">{fmtTnd(pleadingPreview.financials.netBalance)}</span></div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-foreground">Pièces indexées ({pleadingPreview.indexedDocuments.length})</div>
+              <div className="divide-y divide-border border border-border rounded-xl">
+                {pleadingPreview.indexedDocuments.map((doc: any) => (
+                  <div key={doc.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                    <span>
+                      <span className="font-mono font-semibold mr-2">Pièce n°{doc.index}</span>
+                      {doc.name} ({doc.version})
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">{doc.timestampHash.slice(0, 22)}...</span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}
 
-      {/* ─── FILTERS BAR ─── */}
-      <div className="bg-card rounded-xl border border-border p-4 flex flex-wrap items-center gap-4 shadow-sm">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Rechercher document (Nom, Client, N° dossier)..."
-            className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-secondary border border-border/60 focus:outline-none"
-          />
+      {/* Upload Document Modal */}
+      {showAdd && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowAdd(false)}>
+          <form onSubmit={handleAddDoc} onClick={(e) => e.stopPropagation()} className="bg-card border border-border rounded-xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <h3 className="text-sm font-semibold text-foreground">Verser une pièce au coffre-fort probant</h3>
+              <button type="button" onClick={() => setShowAdd(false)} className="text-muted-foreground cursor-pointer"><X size={16} /></button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="text-muted-foreground block mb-1">Dossier contentieux</label>
+                <select value={docCaseId} onChange={(e) => setDocCaseId(e.target.value)} className="w-full px-2.5 py-2 rounded-lg bg-background border border-border text-foreground">
+                  {cases.map((c) => <option key={c.id} value={c.id}>{c.id} · {c.debtor?.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-muted-foreground block mb-1">Catégorie juridique</label>
+                <select value={docCat} onChange={(e) => setDocCat(e.target.value)} className="w-full px-2.5 py-2 rounded-lg bg-background border border-border text-foreground">
+                  {Object.entries(DOC_CATEGORIES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="text-muted-foreground block mb-1">Nom du fichier / pièce</label>
+                  <input required value={docName} onChange={(e) => setDocName(e.target.value)} placeholder="Ex : Jugement_TPI_Tunis.pdf" className="w-full px-2.5 py-2 rounded-lg bg-background border border-border text-foreground" />
+                </div>
+                <div>
+                  <label className="text-muted-foreground block mb-1">Version</label>
+                  <input value={docVersion} onChange={(e) => setDocVersion(e.target.value)} className="w-full px-2.5 py-2 rounded-lg bg-background border border-border text-foreground" />
+                </div>
+              </div>
+              <div>
+                <label className="text-muted-foreground block mb-1">Extrait textuel / contenu OCR</label>
+                <textarea rows={3} value={docPreview} onChange={(e) => setDocPreview(e.target.value)} placeholder="Collez un extrait pour analyse OCR & cohérence montants..." className="w-full px-2.5 py-2 rounded-lg bg-background border border-border text-foreground" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+              <button type="button" onClick={() => setShowAdd(false)} className="px-3 py-2 text-xs text-muted-foreground cursor-pointer">Annuler</button>
+              <button type="submit" disabled={busyId === 'upload'} className="px-4 py-2 rounded-lg text-xs font-semibold bg-primary text-primary-foreground cursor-pointer">Horodater & archiver</button>
+            </div>
+          </form>
         </div>
-
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-secondary text-xs border border-border/60 focus:outline-none cursor-pointer font-semibold"
-        >
-          <option value="All">Tout type de pièce</option>
-          {Object.entries(DOC_TYPES).map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-secondary text-xs border border-border/60 focus:outline-none cursor-pointer font-semibold"
-        >
-          <option value="All">Tout statut d'audit</option>
-          {Object.entries(VERIF_STATUS).map(([k, v]) => (
-            <option key={k} value={k}>{v.label}</option>
-          ))}
-        </select>
-
-        <button 
-          onClick={() => { setModalType('upload'); }}
-          className="px-4 py-2 bg-crimson hover:bg-crimson/95 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 ml-auto cursor-pointer"
-        >
-          <Upload size={14} /> Ajouter un acte juridique
-        </button>
-      </div>
-
-      {/* ─── DOCUMENTS TABLE ─── */}
-      <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="bg-secondary/40 text-[10px] font-black uppercase text-muted-foreground border-b border-border">
-                <th className="py-3.5 px-4 font-black">ID Pièce</th>
-                <th className="py-3.5 px-2 font-black">Dossier juridique</th>
-                <th className="py-3.5 px-2 font-black">Type administratif</th>
-                <th className="py-3.5 px-2 font-black">Nom de fichier</th>
-                <th className="py-3.5 px-2 font-black">Chargé par</th>
-                <th className="py-3.5 px-2 font-black">Date chargement</th>
-                <th className="py-3.5 px-2 font-black text-center whitespace-nowrap border-l">Statut audit juridique</th>
-                <th className="py-3.5 px-2 font-black">Conformateur</th>
-                <th className="py-3.5 px-4 font-black text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/60 font-medium text-foreground">
-              {filteredDocs.map(d => {
-                const sCfg = VERIF_STATUS[d.verification_status] || { label: d.verification_status, bg: 'bg-secondary', color: 'text-muted-foreground' };
-                return (
-                  <tr key={d.id} className="hover:bg-secondary/15 transition-all">
-                    <td className="py-4 px-4 font-mono text-muted-foreground">{d.id}</td>
-                    <td className="py-4 px-2">
-                      <Link to={`/litigation/${d.legal_case_id}`} className="hover:underline text-crimson font-bold">{d.legal_case_id}</Link>
-                      <div className="text-[10px] text-muted-foreground mt-0.5">{d.client_name}</div>
-                    </td>
-                    <td className="py-4 px-2 text-neutral-800 font-semibold">
-                      {DOC_TYPES[d.document_type] || d.document_type}
-                    </td>
-                    <td className="py-4 px-2 text-[11px] font-mono text-cobalt flex items-center gap-1.5 break-all">
-                      <FileText size={14} className="shrink-0" />
-                      <div>{d.document_name}</div>
-                    </td>
-                    <td className="py-4 px-2 text-neutral-600 font-normal">
-                      {d.uploaded_by || "—"}
-                    </td>
-                    <td className="py-4 px-2 text-muted-foreground whitespace-nowrap">
-                      {d.uploaded_at || "—"}
-                    </td>
-                    <td className="py-4 px-2 border-l text-center">
-                      <span className={cn(
-                        "text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded border",
-                        sCfg.bg
-                      )}>
-                        {sCfg.label}
-                      </span>
-                    </td>
-                    <td className="py-4 px-2 font-bold whitespace-nowrap text-[11px]">
-                      {d.verified ? d.verified_by : "—"}
-                      <div className="text-[9px] text-muted-foreground font-normal">{d.verified ? d.verified_at : ''}</div>
-                    </td>
-                    <td className="py-4 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          onClick={() => { setSelectedDoc(d); setModalType('verify'); }}
-                          className="px-2 py-1 bg-secondary text-foreground rounded hover:bg-neutral-200 transition text-[10px] font-bold"
-                          title="Auditer/Certifier le document"
-                        >
-                          Conformité
-                        </button>
-                        <button
-                          onClick={() => handleDeleteDoc(d.id)}
-                          className="p-1 px-1.5 text-crimson hover:bg-crimson/5 rounded hover:text-crimson transition"
-                          title="Supprimer la pièce"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {filteredDocs.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="py-12 text-center text-muted-foreground font-semibold">
-                    Aucune pièce d'exécution n'a été répertoriée.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* ─── MODALS ─── */}
-      <AnimatePresence>
-        {modalType && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-card w-full max-w-sm rounded-2xl border border-border p-6 shadow-2xl text-card-foreground"
-            >
-              {modalType === 'upload' ? (
-                <form onSubmit={handleUploadSubmit} className="space-y-4">
-                  <h3 className="text-sm font-black uppercase text-foreground leading-tight">Numériser / Déposer un acte au dossier</h3>
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-muted-foreground mb-1">Dossier Juridique Ciblé</label>
-                      <select
-                        value={caseId}
-                        onChange={e => setCaseId(e.target.value)}
-                        className="w-full bg-secondary border border-border rounded-lg p-2 text-xs focus:outline-none"
-                        required
-                      >
-                        <option value="">Sélectionner un dossier...</option>
-                        {legalCases.map(c => (
-                          <option key={c.id} value={c.id}>{c.id} - {c.client_name}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-muted-foreground mb-1">Nature de la pièce déposée</label>
-                      <select
-                        value={docType}
-                        onChange={e => setDocType(e.target.value as any)}
-                        className="w-full bg-secondary border border-border rounded-lg p-2 text-xs focus:outline-none"
-                      >
-                        {Object.entries(DOC_TYPES).map(([k, v]) => (
-                          <option key={k} value={k}>{v}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-muted-foreground mb-1">Intitulé du Fichier (Simulé)</label>
-                      <input
-                        value={docName}
-                        onChange={e => setDocName(e.target.value)}
-                        placeholder="Ex: Contrat_Cession_No211_Signe.pdf"
-                        className="w-full bg-secondary border border-border rounded-lg p-2.5 text-xs text-foreground focus:outline-none font-bold"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-muted-foreground mb-1">Notes explicatives complémentaires</label>
-                      <textarea
-                        value={notes}
-                        onChange={e => setNotes(e.target.value)}
-                        placeholder="Ex: Document paraphé original scellé reçu par messagerie..."
-                        rows={2}
-                        className="w-full bg-secondary border border-border rounded-lg p-2 text-xs focus:outline-none font-medium resize-none text-foreground"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-end gap-2 border-t pt-4">
-                    <button
-                      type="button"
-                      onClick={() => setModalType(null)}
-                      className="px-4 py-2 text-xs font-bold text-muted-foreground bg-secondary rounded-lg hover:bg-neutral-200"
-                    >
-                      Annuler
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-5 py-2 text-xs font-bold bg-crimson text-white rounded-lg hover:brightness-110"
-                    >
-                      Démarrer le dépôt
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <form onSubmit={handleVerifySubmit} className="space-y-4">
-                  <h3 className="text-sm font-black uppercase text-foreground leading-tight">Vérification de la Conformité administrative</h3>
-
-                  <p className="text-xs text-muted-foreground">
-                    Fichier : <strong className="font-mono">{selectedDoc?.document_name}</strong>
-                  </p>
-
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Décision d'audit Juridique</label>
-                      <select
-                        value={verifStatus}
-                        onChange={e => setVerifStatus(e.target.value)}
-                        className="w-full bg-secondary border border-border rounded-lg p-2.5 text-xs text-foreground focus:outline-none font-bold"
-                        required
-                      >
-                        <option value="verified">✓ Conforme & Valide (Pièce signée de contrat d'origine)</option>
-                        <option value="under_review">↺ Pièce suspecte (Placée en cours d'examen)</option>
-                        <option value="rejected">☠ Rejeté (Copie non signée, illisible ou caduque)</option>
-                        <option value="expired">⚠ Acte expiré / caduc</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Justification du statut de conformité</label>
-                      <textarea
-                        value={verifNotes}
-                        onChange={e => setVerifNotes(e.target.value)}
-                        placeholder="Saisissez la raison légale de non-conformité ou la validation d'audit..."
-                        rows={3}
-                        className="w-full bg-secondary border border-border rounded-lg p-2 text-xs focus:outline-none font-medium resize-none text-foreground"
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-end gap-2 border-t pt-4">
-                    <button
-                      type="button"
-                      onClick={() => { setSelectedDoc(null); setModalType(null); }}
-                      className="px-4 py-2 text-xs font-bold text-muted-foreground bg-secondary rounded-lg hover:bg-neutral-200 cursor-pointer"
-                    >
-                      Retour
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-5 py-2 text-xs font-bold bg-emerald text-white rounded-lg hover:brightness-110 cursor-pointer"
-                    >
-                      Enregistrer la décision
-                    </button>
-                  </div>
-                </form>
-              )}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      )}
     </div>
   );
 }

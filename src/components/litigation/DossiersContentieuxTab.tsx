@@ -1,495 +1,455 @@
 import { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Gavel, Scale, Clock, TrendingUp, Search, Plus, Filter,
-  ChevronRight, Users, Calendar, AlertTriangle, ShieldCheck, 
-  Settings, UserCheck, ShieldAlert, FolderPlus
+import {
+  Search, Columns, List, Sparkles, Scale, CircleDollarSign, X,
+  ArrowRight, Loader2, ShieldCheck, AlertCircle
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { LegalCase, LitigationStore } from '@/lib/litigation-store';
+import { api } from '@/services/api';
+import { toast } from '@/hooks/use-toast';
+import { LitigationTabProps, WORKFLOW_STAGES, fmtTnd, fmtShortTnd, fmtDate } from './types';
 
-const STAGE_CONFIG: Record<string, { label: string; bg: string; color: string }> = {
-  opened: { label: 'Initié', bg: 'bg-blue-100', color: 'text-blue-700' },
-  formal_notice: { label: 'Mise en demeure', bg: 'bg-yellow-100', color: 'text-yellow-700' },
-  court_filing: { label: 'Requête déposée', bg: 'bg-amber-100', color: 'text-amber-700' },
-  court_hearing: { label: 'Audience', bg: 'bg-indigo-100', color: 'text-indigo-700' },
-  enforcement: { label: 'Exécution forcée', bg: 'bg-purple-100', color: 'text-purple-700' },
-  payment_plan: { label: 'Échéancier', bg: 'bg-emerald-100', color: 'text-emerald-700' },
-  closed: { label: 'Clos', bg: 'bg-neutral-100', color: 'text-neutral-700' },
-  in_process: { label: 'En cours', bg: 'bg-blue-50', color: 'text-blue-600' }
-};
+export default function DossiersContentieuxTab({
+  workspace,
+  onRefresh,
+}: LitigationTabProps) {
+  const { cases, lawyers, bailiffs } = workspace;
 
-interface DossiersContentieuxTabProps {
-  onRefreshAll: () => void;
-  userEmail?: string;
-}
-
-export default function DossiersContentieuxTab({ onRefreshAll, userEmail }: DossiersContentieuxTabProps) {
-  const [cases, setCases] = useState<LegalCase[]>(() => LitigationStore.getLegalCases());
+  const [viewMode, setViewMode] = useState<'pipeline' | 'table'>('pipeline');
   const [search, setSearch] = useState('');
-  const [portfolioFilter, setPortfolioFilter] = useState('All');
-  const [statusFilter, setStatusFilter] = useState('All');
+  const [stageFilter, setStageFilter] = useState<string>('all');
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
+  const [busySummary, setBusySummary] = useState(false);
+  const [updatingStageId, setUpdatingStageId] = useState<string | null>(null);
 
-  // Interactive controls
-  const [selectedCase, setSelectedCase] = useState<LegalCase | null>(null);
-  const [modalAction, setModalAction] = useState<'status' | 'lawyer' | 'new' | null>(null);
-  
-  // Form values
-  const [newStatus, setNewStatus] = useState('');
-  const [newLawyer, setNewLawyer] = useState('');
-  const [newClient, setNewClient] = useState('');
-  const [newAmount, setNewAmount] = useState('');
-  const [newPortfolio, setNewPortfolio] = useState<'Microfinance' | 'Factoring' | 'Leasing'>('Microfinance');
+  // Payment recording inside 360 drawer
+  const [payAmount, setPayAmount] = useState('');
+  const [payChannel, setPayChannel] = useState('Virement BCT');
+  const [payType, setPayType] = useState<'partial' | 'judicial_seizure' | 'settlement'>('partial');
+  const [submittingPayment, setSubmittingPayment] = useState(false);
 
-  // ─── HANDLERS ───────────────────────────────────────
-  const handleUpdateSubmit = (e: React.FormEvent) => {
+  const filteredCases = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cases.filter((c) => {
+      if (stageFilter !== 'all' && c.workflowStage !== stageFilter) return false;
+      if (!q) return true;
+      return (
+        c.id.toLowerCase().includes(q) ||
+        (c.debtor?.name || '').toLowerCase().includes(q) ||
+        (c.rgNumber || '').toLowerCase().includes(q) ||
+        (c.court || '').toLowerCase().includes(q) ||
+        (c.lawyer?.name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [cases, search, stageFilter]);
+
+  const selectedCase = useMemo(
+    () => cases.find((c) => c.id === selectedCaseId) || null,
+    [cases, selectedCaseId]
+  );
+
+  const handleMoveStage = async (caseId: string, nextWorkflowStage: string) => {
+    setUpdatingStageId(caseId);
+    try {
+      await api.contentieux.updateWorkflowStage(caseId, nextWorkflowStage);
+      toast({ title: 'Stade procédural mis à jour', description: `${caseId} déplacé vers ${WORKFLOW_STAGES.find((s) => s.id === nextWorkflowStage)?.label}.` });
+      await onRefresh();
+    } catch (e: any) {
+      toast({ title: 'Erreur mise à jour', description: e?.message, variant: 'destructive' });
+    } finally {
+      setUpdatingStageId(null);
+    }
+  };
+
+  const handleRefreshAiSummary = async (caseId: string) => {
+    setBusySummary(true);
+    try {
+      await api.contentieux.generateAiSummary(caseId);
+      toast({ title: 'Synthèse IA régénérée', description: 'Résumé exécutif en 5 lignes actualisé.' });
+      await onRefresh();
+    } catch (e: any) {
+      toast({ title: 'Erreur synthèse IA', description: e?.message, variant: 'destructive' });
+    } finally {
+      setBusySummary(false);
+    }
+  };
+
+  const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCase) return;
+    const amt = Number(payAmount);
+    if (!amt || amt <= 0) return;
 
-    const list = [...cases];
-    const index = list.findIndex(c => c.id === selectedCase.id);
-    if (index === -1) return;
-
-    if (modalAction === 'status' && newStatus) {
-      list[index].status = newStatus as any;
-      list[index].last_action_at = new Date().toISOString().slice(0, 10);
-      LitigationStore.logAction(userEmail || 'user@recovai.com', 'Mise à jour statut', `Statut du dossier ${selectedCase.id} modifié vers ${newStatus}`);
-    } 
-    else if (modalAction === 'lawyer' && newLawyer) {
-      list[index].external_lawyer_id = newLawyer;
-      list[index].last_action_at = new Date().toISOString().slice(0, 10);
-      LitigationStore.saveLegalCases(list);
-      LitigationStore.logAction(userEmail || 'user@recovai.com', 'Affectation avocat', `Avocat du dossier ${selectedCase.id} modifié vers ${newLawyer}`);
+    setSubmittingPayment(true);
+    try {
+      const res = await api.contentieux.addPayment(selectedCase.id, {
+        amount: amt,
+        channel: payChannel,
+        type: payType,
+      });
+      toast({
+        title: 'Encaissement judiciaire enregistré & synchronisé',
+        description: `Solde net restant : ${fmtTnd(res.financials?.netBalance)}. KPIs & Paiements récupérés mis à jour.`,
+      });
+      setPayAmount('');
+      await onRefresh();
+    } catch (e: any) {
+      toast({ title: 'Encaissement refusé', description: e?.message, variant: 'destructive' });
+    } finally {
+      setSubmittingPayment(false);
     }
-
-    LitigationStore.saveLegalCases(list);
-    setCases(list);
-    onRefreshAll();
-
-    // Reset
-    setSelectedCase(null);
-    setModalAction(null);
-    setNewStatus('');
-    setNewLawyer('');
   };
-
-  const handleCreateCase = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newClient || !newAmount) return;
-
-    const list = [...cases];
-    const principal = parseFloat(newAmount);
-    const newCase: LegalCase = {
-      id: `LIT-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-      client_name: newClient,
-      portfolio_type: newPortfolio,
-      institution: newPortfolio === 'Leasing' ? 'Tunisie Leasing' : newPortfolio === 'Factoring' ? 'Amen Bank' : 'Enda Tamweel',
-      branch: 'Tunis Centre',
-      legal_case_number: `RG-2026-${Math.floor(10000 + Math.random() * 90000)}`,
-      legal_officer_id: userEmail || 'Amel Ben Ali',
-      external_lawyer_id: 'Maître Sonia Trabelsi',
-      principal_due: principal,
-      interest_due: Math.round(principal * 0.05),
-      penalties_due: Math.round(principal * 0.02),
-      legal_fees_due: 0,
-      recoverable_fees: 0,
-      total_claim_amount: Math.round(principal * 1.07),
-      recovered_amount: 0,
-      remaining_amount: Math.round(principal * 1.07),
-      recovery_rate: 0,
-      risk_level: 'Moyen',
-      priority_level: 'Normale',
-      status: 'opened',
-      opened_at: new Date().toISOString().slice(0, 10),
-      has_collateral: false,
-      has_guarantor: false,
-      missing_docs_count: 0
-    };
-
-    list.unshift(newCase);
-    LitigationStore.saveLegalCases(list);
-    setCases(list);
-    onRefreshAll();
-
-    // Reset
-    setNewClient('');
-    setNewAmount('');
-    setModalAction(null);
-  };
-
-  // ─── FILTER COMPUTATION ─────────────────────────────
-  const filteredCases = useMemo(() => {
-    return cases.filter(c => {
-      const matchSearch = !search ||
-        c.client_name.toLowerCase().includes(search.toLowerCase()) ||
-        c.id.toLowerCase().includes(search.toLowerCase()) ||
-        c.legal_case_number.toLowerCase().includes(search.toLowerCase()) ||
-        c.external_lawyer_id.toLowerCase().includes(search.toLowerCase());
-
-      const matchPortfolio = portfolioFilter === 'All' || c.portfolio_type === portfolioFilter;
-      const matchStatus = statusFilter === 'All' || c.status === statusFilter;
-
-      return matchSearch && matchPortfolio && matchStatus;
-    });
-  }, [cases, search, portfolioFilter, statusFilter]);
-
-  // Kanban view mapping
-  const kanbanStages = ['opened', 'formal_notice', 'in_process', 'court_hearing', 'enforcement', 'payment_plan'];
-
-  const kanbanByStage = useMemo(() => {
-    return kanbanStages.reduce<Record<string, LegalCase[]>>((acc, s) => {
-      acc[s] = cases.filter(c => c.status === s);
-      return acc;
-    }, {});
-  }, [cases]);
 
   return (
-    <div className="space-y-6">
-      {/* ─── KANBAN VIEWS ─── */}
-      <section className="bg-card rounded-2xl p-6 border border-border shadow-sm">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="text-sm font-black uppercase text-[hsl(var(--charcoal))] tracking-wider">Pipeline de Gestion Contentieuse</h2>
-            <p className="text-xs text-muted-foreground mt-1">Étapes d'avancement des dossiers judiciaires au tribunal.</p>
+    <div className="space-y-5">
+      {/* Filter & View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-card border border-border rounded-xl p-4">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+          <div className="relative flex-1 max-w-sm">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Rechercher N° RG, dossier, débiteur, tribunal, avocat..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground"
+            />
           </div>
-        </div>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-          {kanbanStages.map((stage, i) => {
-            const cfg = STAGE_CONFIG[stage] || { label: stage, bg: 'bg-secondary', color: 'text-muted-foreground' };
-            const stageCases = kanbanByStage[stage] || [];
-            return (
-              <motion.div
-                key={stage}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.05 }}
-                className="rounded-xl bg-secondary/30 p-3 min-h-[140px] border border-border/40"
-              >
-                <div className="flex items-center justify-between mb-2 pb-1 border-b border-border/40">
-                  <span className={cn("text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md", cfg.bg, cfg.color)}>
-                    {cfg.label}
-                  </span>
-                  <span className="text-xs font-bold text-muted-foreground">{stageCases.length}</span>
-                </div>
-                <div className="space-y-2">
-                  {stageCases.length === 0 && <p className="text-[10px] text-muted-foreground text-center py-4">Aucun</p>}
-                  {stageCases.slice(0, 4).map(c => (
-                    <div
-                      key={c.id}
-                      className="block bg-card rounded-lg p-2 border border-border hover:border-cobalt/80 transition-all shadow-row"
-                    >
-                      <p className="text-[9px] font-bold text-muted-foreground">{c.id}</p>
-                      <p className="text-[11px] font-semibold text-[hsl(var(--charcoal))] truncate mt-0.5">{c.client_name}</p>
-                      <p className="text-[10px] font-bold text-cobalt mt-1">{(c.total_claim_amount / 1000).toFixed(1)}k TND</p>
-                    </div>
-                  ))}
-                  {stageCases.length > 4 && (
-                    <p className="text-[9px] text-muted-foreground text-center font-bold">+ {stageCases.length - 4} autres</p>
-                  )}
-                </div>
-              </motion.div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* ─── FILTERS BAR ─── */}
-      <div className="bg-card rounded-xl border border-border p-4 flex flex-wrap items-center gap-4 shadow-sm">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Rechercher dossier (Débiteur, Avocat, N° RG)..."
-            className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-secondary border border-border/60 focus:outline-none"
-          />
-        </div>
-
-        <select
-          value={portfolioFilter}
-          onChange={(e) => setPortfolioFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-secondary text-xs border border-border/60 focus:outline-none cursor-pointer font-semibold"
-        >
-          <option value="All">Tout Portefeuille</option>
-          <option value="Microfinance">Microfinance</option>
-          <option value="Factoring">Factoring</option>
-          <option value="Leasing">Leasing</option>
-        </select>
-
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-secondary text-xs border border-border/60 focus:outline-none cursor-pointer font-semibold"
-        >
-          <option value="All">Tous les statuts</option>
-          <option value="opened">Initié</option>
-          <option value="formal_notice">Mise en demeure (huissier)</option>
-          <option value="in_process">Arbitrage en cours</option>
-          <option value="court_hearing">En audience</option>
-          <option value="enforcement">Exécution forcée</option>
-          <option value="payment_plan">Échéancier approuvé</option>
-        </select>
-
-        <div className="flex items-center gap-2 ml-auto">
-          <Link 
-            to="/litigation?tab=nouveaux-dossiers"
-            className="px-3.5 py-2 bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 hover:brightness-110 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+          <select
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground"
           >
-            <FolderPlus size={14} className="text-blue-200" /> Nouveaux dossiers (IA)
-          </Link>
+            <option value="all">Tous les stades ({cases.length})</option>
+            {WORKFLOW_STAGES.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.label} ({cases.filter((c) => c.workflowStage === st.id).length})
+              </option>
+            ))}
+          </select>
+        </div>
 
-          <button 
-            onClick={() => { setModalAction('new'); }}
-            className="px-3.5 py-2 bg-crimson hover:bg-crimson/95 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5"
+        <div className="flex items-center gap-1.5 bg-secondary/50 p-1 rounded-lg border border-border">
+          <button
+            onClick={() => setViewMode('pipeline')}
+            className={cn(
+              'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition',
+              viewMode === 'pipeline' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+            )}
           >
-            <Plus size={14} /> Saisie rapide
+            <Columns size={13} /> Pipeline (6 stades)
+          </button>
+          <button
+            onClick={() => setViewMode('table')}
+            className={cn(
+              'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition',
+              viewMode === 'table' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <List size={13} /> Vue Tableau
           </button>
         </div>
       </div>
 
-      {/* ─── REGISTRY TABLE ─── */}
-      <div className="bg-card rounded-xl border border-border overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+      {/* Pipeline View */}
+      {viewMode === 'pipeline' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {WORKFLOW_STAGES.map((st) => {
+            const colCases = filteredCases.filter((c) => c.workflowStage === st.id);
+            const colTotal = colCases.reduce((s, c) => s + (c.financials?.netBalance || 0), 0);
+            return (
+              <div key={st.id} className="bg-card border border-border rounded-xl p-3.5 flex flex-col gap-3">
+                <div className="flex items-center justify-between pb-2.5 border-b border-border">
+                  <div>
+                    <div className="text-xs font-semibold text-foreground">{st.label}</div>
+                    <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
+                      {colCases.length} dossier(s) · {fmtShortTnd(colTotal)} net dû
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {colCases.length === 0 && (
+                    <div className="text-[11px] text-muted-foreground py-6 text-center border border-dashed border-border rounded-lg">
+                      Aucun dossier à ce stade
+                    </div>
+                  )}
+                  {colCases.map((c) => (
+                    <div
+                      key={c.id}
+                      onClick={() => setSelectedCaseId(c.id)}
+                      className="bg-secondary/35 hover:bg-secondary/60 border border-border rounded-xl p-3 space-y-2 cursor-pointer transition"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-mono text-muted-foreground">
+                            {c.id} · {c.rgNumber || 'RG en cours'}
+                          </div>
+                          <div className="text-xs font-semibold text-foreground truncate">{c.debtor?.name}</div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-xs font-semibold text-foreground tabular-nums">
+                            {fmtShortTnd(c.financials?.netBalance)}
+                          </div>
+                          <div className="text-[10px] text-emerald-400 tabular-nums">
+                            {c.financials?.recoveryRatePct || 0}% recouvré
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] text-muted-foreground truncate">
+                        {c.court} · {c.lawyer?.name}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60" onClick={(e) => e.stopPropagation()}>
+                        <span className="text-[10px] text-indigo-300 tabular-nums">
+                          Échéance : {fmtDate(c.nextCriticalDeadline)}
+                        </span>
+                        <select
+                          disabled={updatingStageId === c.id}
+                          value={c.workflowStage}
+                          onChange={(e) => handleMoveStage(c.id, e.target.value)}
+                          className="px-2 py-1 rounded bg-background border border-border text-[10px] text-foreground cursor-pointer"
+                        >
+                          {WORKFLOW_STAGES.map((opt) => (
+                            <option key={opt.id} value={opt.id}>{opt.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Table View */
+        <div className="bg-card border border-border rounded-xl overflow-x-auto">
+          <table className="w-full text-xs">
             <thead>
-              <tr className="bg-secondary/40 text-[10px] font-black uppercase text-muted-foreground border-b border-border">
-                <th className="py-3.5 px-4 font-black">N° Dossier</th>
-                <th className="py-3.5 px-2 font-black">Débiteur (Client)</th>
-                <th className="py-3.5 px-2 font-black">Réclamation totale / Portefeuille</th>
-                <th className="py-3.5 px-2 font-black text-right">Amorti (Payé)</th>
-                <th className="py-3.5 px-2 font-black text-right">Reste dû</th>
-                <th className="py-3.5 px-2 font-black text-center">Taux recov %</th>
-                <th className="py-3.5 px-2 font-black text-center">Garanties</th>
-                <th className="py-3.5 px-2 font-black text-center border-l whitespace-nowrap">Statut juridique</th>
-                <th className="py-3.5 px-2 font-black">Procureur / Avocat</th>
-                <th className="py-3.5 px-4 font-black text-right">Actions</th>
+              <tr className="border-b border-border text-[11px] uppercase tracking-wider text-muted-foreground bg-secondary/30">
+                <th className="text-left py-3 px-4">Dossier / N° RG</th>
+                <th className="text-left py-3 px-3">Débiteur</th>
+                <th className="text-left py-3 px-3">Juridiction & Avocat</th>
+                <th className="text-left py-3 px-3">Stade</th>
+                <th className="text-right py-3 px-3">Réclamé total</th>
+                <th className="text-right py-3 px-3">Encaissé</th>
+                <th className="text-right py-3 px-4">Solde net dû</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/60">
-              {filteredCases.map(c => {
-                const cfg = STAGE_CONFIG[c.status] || { label: c.status, bg: 'bg-secondary', color: 'text-muted-foreground' };
+            <tbody className="divide-y divide-border">
+              {filteredCases.map((c) => {
+                const stCfg = WORKFLOW_STAGES.find((s) => s.id === c.workflowStage);
                 return (
-                  <tr key={c.id} className="hover:bg-secondary/15 transition-all font-medium">
-                    <td className="py-4 px-4 font-mono font-bold text-foreground">
-                      <Link to={`/litigation/${c.id}`} className="text-crimson hover:underline">{c.id}</Link>
+                  <tr
+                    key={c.id}
+                    onClick={() => setSelectedCaseId(c.id)}
+                    className="hover:bg-secondary/35 cursor-pointer transition"
+                  >
+                    <td className="py-3 px-4 font-mono">
+                      <div className="font-semibold text-foreground">{c.id}</div>
+                      <div className="text-[11px] text-muted-foreground">{c.rgNumber || '—'}</div>
                     </td>
-                    <td className="py-4 px-2">
-                      <div className="font-semibold text-foreground">{c.client_name}</div>
-                      <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">N° RG: {c.legal_case_number}</div>
+                    <td className="py-3 px-3">
+                      <div className="font-semibold text-foreground">{c.debtor?.name}</div>
+                      <div className="text-[11px] text-muted-foreground">{c.institution} · {c.portfolio}</div>
                     </td>
-                    <td className="py-4 px-2">
-                      <div className="font-bold text-foreground">{c.total_claim_amount.toLocaleString('fr-FR')} TND</div>
-                      <div className="text-[10px] text-muted-foreground mt-1">{c.portfolio_type} · {c.institution}</div>
+                    <td className="py-3 px-3">
+                      <div className="text-foreground">{c.court}</div>
+                      <div className="text-[11px] text-muted-foreground">{c.lawyer?.name} · {c.manager}</div>
                     </td>
-                    <td className="py-4 px-2 text-right font-semibold text-emerald">
-                      {c.recovered_amount.toLocaleString('fr-FR')} TND
+                    <td className="py-3 px-3">
+                      <span className="text-foreground font-medium">{stCfg?.label || c.workflowStage}</span>
                     </td>
-                    <td className="py-4 px-2 text-right font-bold text-foreground">
-                      {c.remaining_amount.toLocaleString('fr-FR')} TND
-                    </td>
-                    <td className="py-4 px-2 text-center">
-                      <div className="font-bold text-neutral-800">{c.recovery_rate.toFixed(1)}%</div>
-                      <div className="w-12 bg-secondary h-1 rounded-full overflow-hidden mx-auto mt-1">
-                        <div className="bg-emerald h-1" style={{ width: `${Math.min(c.recovery_rate, 105)}%` }} />
-                      </div>
-                    </td>
-                    <td className="py-4 px-2 text-center text-muted-foreground font-semibold">
-                      {c.has_collateral ? (
-                        <span className="inline-block text-[10px] uppercase font-serif-display text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded font-black">
-                          OUI
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-muted-foreground">—</span>
-                      )}
-                    </td>
-                    <td className="py-4 px-2 border-l text-center">
-                      <span className={cn(
-                        "text-[9px] font-black uppercase tracking-wider px-2 py-1 rounded-md",
-                        cfg.bg, cfg.color
-                      )}>
-                        {cfg.label}
-                      </span>
-                    </td>
-                    <td className="py-4 px-2 text-[11px] text-neutral-800 font-semibold">
-                      <div>{c.external_lawyer_id}</div>
-                      <div className="text-[9px] text-muted-foreground font-mono mt-0.5">Resp: {c.legal_officer_id}</div>
-                    </td>
-                    <td className="py-4 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          onClick={() => { setSelectedCase(c); setModalAction('status'); }}
-                          className="px-2 py-1.5 bg-secondary text-foreground rounded hover:bg-neutral-200 transition text-[10px] font-bold"
-                        >
-                          Étape
-                        </button>
-                        <button
-                          onClick={() => { setSelectedCase(c); setModalAction('lawyer'); }}
-                          className="px-2 py-1.5 bg-secondary text-foreground rounded hover:bg-neutral-200 transition text-[10px] font-bold"
-                        >
-                          Avocat
-                        </button>
-                        <Link
-                          to={`/litigation/${c.id}`}
-                          className="p-1 px-1.5 bg-crimson text-white rounded hover:brightness-110 transition text-[10px] font-bold inline-flex items-center"
-                        >
-                          Détails
-                        </Link>
-                      </div>
-                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums text-muted-foreground">{fmtTnd(c.financials?.totalClaim)}</td>
+                    <td className="py-3 px-3 text-right tabular-nums text-emerald-400">{fmtTnd(c.financials?.totalPaid)}</td>
+                    <td className="py-3 px-4 text-right tabular-nums font-semibold text-foreground">{fmtTnd(c.financials?.netBalance)}</td>
                   </tr>
                 );
               })}
               {filteredCases.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-muted-foreground font-semibold">
-                    Aucun dossier juridique identifié pour ces critères.
-                  </td>
+                  <td colSpan={7} className="py-8 text-center text-muted-foreground">Aucun dossier contentieux correspondant.</td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
-      </div>
+      )}
 
-      {/* ─── MODAL CONTROLS ─── */}
-      <AnimatePresence>
-        {modalAction && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-card w-full max-w-sm rounded-2xl border border-border p-6 shadow-2xl text-card-foreground"
-            >
-              {modalAction === 'new' ? (
-                <form onSubmit={handleCreateCase} className="space-y-4">
-                  <h3 className="text-sm font-black uppercase text-foreground">Initialiser un dossier légal d'Amende</h3>
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Raison Sociale Débiteur</label>
-                      <input
-                        value={newClient}
-                        onChange={e => setNewClient(e.target.value)}
-                        placeholder="Ex: BEN ALIA COMPAGNIE"
-                        className="w-full bg-secondary border border-border rounded-lg p-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-cobalt font-bold"
-                        required
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Portefeuille d'origine</label>
-                        <select
-                          value={newPortfolio}
-                          onChange={e => setNewPortfolio(e.target.value as any)}
-                          className="w-full bg-secondary border border-border rounded-lg p-2 text-xs focus:outline-none"
-                        >
-                          <option value="Microfinance">Microfinance</option>
-                          <option value="Factoring">Factoring</option>
-                          <option value="Leasing">Leasing</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Montant réclamé (TND)</label>
-                        <input
-                          type="number"
-                          value={newAmount}
-                          onChange={e => setNewAmount(e.target.value)}
-                          placeholder="Ex: 85000"
-                          className="w-full bg-secondary border border-border rounded-lg p-2 text-xs text-foreground focus:outline-none font-bold"
-                          required
-                        />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex justify-end gap-2 border-t pt-4">
-                    <button
-                      type="button"
-                      onClick={() => setModalAction(null)}
-                      className="px-4 py-2 text-xs font-bold text-muted-foreground bg-secondary rounded-lg hover:bg-neutral-200"
-                    >
-                      Brouillon
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-5 py-2 text-xs font-bold bg-crimson text-white rounded-lg hover:brightness-110"
-                    >
-                      Enregistrer
-                    </button>
-                  </div>
-                </form>
+      {/* 360° Case Drawer */}
+      {selectedCase && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex justify-end" onClick={() => setSelectedCaseId(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-card border-l border-border w-full max-w-2xl h-full overflow-y-auto p-6 space-y-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-border">
+              <div>
+                <div className="text-xs font-mono text-muted-foreground">
+                  {selectedCase.id} · {selectedCase.rgNumber || 'RG en cours'} · {selectedCase.institution}
+                </div>
+                <h2 className="text-xl font-semibold text-foreground mt-0.5">{selectedCase.debtor?.name}</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {selectedCase.court} · Gestionnaire : {selectedCase.manager} · Avocat : {selectedCase.lawyer?.name}
+                </p>
+              </div>
+              <button onClick={() => setSelectedCaseId(null)} className="p-1.5 rounded-lg bg-secondary text-muted-foreground hover:text-foreground cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Certified Financial Statement (Facts) */}
+            <div className="bg-secondary/35 border border-border rounded-xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                  <ShieldCheck size={13} className="text-emerald-400" /> Décompte financier certifié en temps réel
+                </span>
+                <span className="text-xs font-semibold text-emerald-400 tabular-nums">
+                  {selectedCase.financials?.recoveryRatePct}% recouvré
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs pt-1">
+                <div>
+                  <div className="text-muted-foreground">Principal</div>
+                  <div className="font-semibold text-foreground tabular-nums">{fmtTnd(selectedCase.financials?.principal)}</div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Intérêts échus</div>
+                  <div className="font-semibold text-foreground tabular-nums">{fmtTnd(selectedCase.financials?.interest)}</div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Pénalités</div>
+                  <div className="font-semibold text-foreground tabular-nums">{fmtTnd(selectedCase.financials?.penalties)}</div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Frais répétibles</div>
+                  <div className="font-semibold text-foreground tabular-nums">{fmtTnd(selectedCase.financials?.repeatableFees)}</div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Paiements imputés</div>
+                  <div className="font-semibold text-emerald-400 tabular-nums">- {fmtTnd(selectedCase.financials?.totalPaid)}</div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Solde net exigible</div>
+                  <div className="font-bold text-foreground tabular-nums">{fmtTnd(selectedCase.financials?.netBalance)}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* AI 5-Line Executive Summary */}
+            <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                  <Sparkles size={13} /> Synthèse exécutive IA (5 lignes)
+                </span>
+                <button
+                  onClick={() => handleRefreshAiSummary(selectedCase.id)}
+                  disabled={busySummary}
+                  className="text-[11px] text-indigo-200 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {busySummary ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} Actualiser
+                </button>
+              </div>
+              {selectedCase.aiExecutiveSummary ? (
+                <div className="space-y-1.5 text-xs text-indigo-100/90">
+                  <div><span className="text-indigo-300 font-medium">1. Historique clé :</span> {selectedCase.aiExecutiveSummary.historiqueCle}</div>
+                  <div><span className="text-indigo-300 font-medium">2. Dernière diligence :</span> {selectedCase.aiExecutiveSummary.derniereDiligence}</div>
+                  <div><span className="text-indigo-300 font-medium">3. Blocage actuel :</span> {selectedCase.aiExecutiveSummary.blocageActuel}</div>
+                  <div><span className="text-indigo-300 font-medium">4. Prochaine échéance :</span> {selectedCase.aiExecutiveSummary.prochaineEcheance}</div>
+                  <div><span className="text-indigo-300 font-medium">5. Probabilité & sûretés :</span> {selectedCase.aiExecutiveSummary.probabiliteRecouvrement}</div>
+                </div>
               ) : (
-                <form onSubmit={handleUpdateSubmit} className="space-y-4">
-                  <h3 className="text-sm font-black uppercase text-foreground">
-                    {modalAction === 'status' && 'Mise à niveau procédure'}
-                    {modalAction === 'lawyer' && 'Candidature avocat externe'}
-                  </h3>
-
-                  <p className="text-xs text-muted-foreground">
-                    Action légale pour le dossier : <strong>{selectedCase?.client_name}</strong>
-                  </p>
-
-                  <div className="space-y-3">
-                    {modalAction === 'status' && (
-                      <div>
-                        <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Sélectionner l'Étape de la procédure</label>
-                        <select
-                          value={newStatus}
-                          onChange={e => setNewStatus(e.target.value)}
-                          className="w-full bg-secondary border border-border rounded-lg p-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-cobalt font-semibold"
-                          required
-                        >
-                          <option value="">Sélectionner...</option>
-                          <option value="opened">Initié</option>
-                          <option value="formal_notice">Mise en demeure envoyée</option>
-                          <option value="in_process">Arbitrage / Etude juridique</option>
-                          <option value="court_hearing">En audience devant la cours</option>
-                          <option value="enforcement">Saisie / Exécution forcenée</option>
-                          <option value="payment_plan">Règlement sous moratoire de paiement</option>
-                          <option value="closed">Procédure Clause (Apuré)</option>
-                        </select>
-                      </div>
-                    )}
-
-                    {modalAction === 'lawyer' && (
-                      <div>
-                        <label className="block text-[10px] font-black uppercase text-muted-foreground mb-1">Sélectionner l'Avocat conseil</label>
-                        <select
-                          value={newLawyer}
-                          onChange={e => setNewLawyer(e.target.value)}
-                          className="w-full bg-secondary border border-border rounded-lg p-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-cobalt font-semibold"
-                          required
-                        >
-                          <option value="">Sélectionner...</option>
-                          <option value="Maître Sonia Trabelsi">Maître Sonia Trabelsi (Cabinet de Tunis)</option>
-                          <option value="Maître Karim Belhaj">Maître Karim Belhaj (Cabinet de Sousse)</option>
-                          <option value="Maître Habib Ben Romdhane">Maître Habib Ben Romdhane (Cabinet Sfax)</option>
-                        </select>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex justify-end gap-2 border-t pt-4">
-                    <button
-                      type="button"
-                      onClick={() => { setSelectedCase(null); setModalAction(null); }}
-                      className="px-4 py-2 text-xs font-bold text-muted-foreground bg-secondary rounded-lg hover:bg-neutral-200 cursor-pointer"
-                    >
-                      Annuler
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-5 py-2 text-xs font-bold bg-emerald text-white rounded-lg hover:brightness-110 cursor-pointer"
-                    >
-                      Confirmer
-                    </button>
-                  </div>
-                </form>
+                <p className="text-xs text-indigo-200/80">Cliquez sur Actualiser pour générer la synthèse exécutive IA de ce dossier.</p>
               )}
-            </motion.div>
+            </div>
+
+            {/* Update Assignment / Stage */}
+            <div className="bg-secondary/30 border border-border rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold text-foreground">Pilotage procédural & intervenants</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Stade pipeline</label>
+                  <select
+                    value={selectedCase.workflowStage}
+                    onChange={(e) => handleMoveStage(selectedCase.id, e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs text-foreground"
+                  >
+                    {WORKFLOW_STAGES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Avocat mandaté</label>
+                  <select
+                    value={selectedCase.lawyer?.id || ''}
+                    onChange={(e) => api.contentieux.updateCase(selectedCase.id, { lawyer_id: e.target.value }).then(() => onRefresh())}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs text-foreground"
+                  >
+                    {lawyers.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-muted-foreground block mb-1">Huissier</label>
+                  <select
+                    value={selectedCase.bailiff?.id || ''}
+                    onChange={(e) => api.contentieux.updateCase(selectedCase.id, { bailiff_id: e.target.value }).then(() => onRefresh())}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-background border border-border text-xs text-foreground"
+                  >
+                    {bailiffs.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Record Judicial Payment (syncs with Paiements récupérés & KPIs/Incentives) */}
+            <form onSubmit={handleRecordPayment} className="bg-secondary/30 border border-border rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <CircleDollarSign size={14} className="text-emerald-400" /> Enregistrer un encaissement judiciaire / transactionnel
+                </span>
+                <span className="text-[10px] text-muted-foreground">Synchronisé KPIs & Paiements récupérés</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="number"
+                  step="0.001"
+                  required
+                  placeholder="Montant TND"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-background border border-border text-xs text-foreground tabular-nums"
+                />
+                <select
+                  value={payType}
+                  onChange={(e) => setPayType(e.target.value as any)}
+                  className="px-2.5 py-2 rounded-lg bg-background border border-border text-xs text-foreground"
+                >
+                  <option value="partial">Règlement partiel / total</option>
+                  <option value="judicial_seizure">Exécution saisie-arrêt</option>
+                  <option value="settlement">Échéance protocole</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={submittingPayment || (selectedCase.financials?.netBalance ?? 0) <= 0}
+                  className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 cursor-pointer"
+                >
+                  {submittingPayment ? 'Enregistrement...' : 'Imputer encaissement'}
+                </button>
+              </div>
+
+              {(selectedCase.payments || []).length > 0 && (
+                <div className="pt-2 border-t border-border/60 space-y-1">
+                  {selectedCase.payments.map((p: any) => (
+                    <div key={p.id} className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>{fmtDate(p.date)} · {p.reference}</span>
+                      <span className="font-semibold text-emerald-400 tabular-nums">+ {fmtTnd(p.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </form>
           </div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
     </div>
   );
 }

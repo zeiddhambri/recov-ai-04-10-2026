@@ -109,18 +109,85 @@ export const api = {
   },
 
   contentieux: {
-    getAll: async (params?: { stage?: string; search?: string }) => {
+    getWorkspace: async () => getJson('/api/contentieux/workspace'),
+    getAll: async (params?: { stage?: string; workflowStage?: string; search?: string }) => {
       const query = new URLSearchParams((params || {}) as any).toString();
       return getJson(`/api/contentieux/dossiers?${query}`);
     },
     getStats: async () => getJson('/api/contentieux/stats'),
     getById: async (id: string) => getJson(`/api/contentieux/dossiers/${id}`),
-    create: async (data: any) => postJson('/api/contentieux/dossiers', data),
+    create: async (data: any) => {
+      const r = await postJson('/api/contentieux/dossiers', data);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    updateCase: async (id: string, payload: any) => postJson(`/api/contentieux/dossiers/${id}`, payload, 'PATCH'),
     updateStage: async (id: string, stage: string) => postJson(`/api/contentieux/dossiers/${id}`, { stage }, 'PATCH'),
+    updateWorkflowStage: async (id: string, workflowStage: string) =>
+      postJson(`/api/contentieux/dossiers/${id}`, { workflowStage }, 'PATCH'),
+    generateAiSummary: async (id: string) => postJson(`/api/contentieux/dossiers/${id}/ai-summary`, {}),
     addHearing: async (id: string, hearing: any) => postJson(`/api/contentieux/dossiers/${id}/hearings`, hearing),
-    addPayment: async (id: string, payment: any) => postJson(`/api/contentieux/dossiers/${id}/payments`, payment),
+    addPayment: async (id: string, payment: any) => {
+      const r = await postJson(`/api/contentieux/dossiers/${id}/payments`, payment);
+      notifyRecouvrementUpdated();
+      return r;
+    },
     getLawyers: async () => getJson('/api/contentieux/lawyers'),
-    getBailiffs: async () => getJson('/api/contentieux/bailiffs')
+    getBailiffs: async () => getJson('/api/contentieux/bailiffs'),
+
+    // 1. Nouveaux dossiers (SAS d'admission)
+    createIntake: async (payload: any) => postJson('/api/contentieux/intake', payload),
+    runIntakeAiCheck: async (id: string) => postJson(`/api/contentieux/intake/${id}/ai-check`, {}),
+    toggleIntakeChecklist: async (id: string, payload: { key: string; present?: boolean; verified?: boolean; note?: string }) =>
+      postJson(`/api/contentieux/intake/${id}/checklist`, payload, 'PATCH'),
+    decideIntake: async (id: string, payload: any) => {
+      const r = await postJson(`/api/contentieux/intake/${id}/decide`, payload);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    approveWriteOff: async (id: string, reason?: string) =>
+      postJson(`/api/contentieux/intake/${id}/approve-writeoff`, { reason }),
+
+    // 3. Pré-contentieux
+    draftPreLitNotice: async (id: string, payload: { noticeType: 'mise_en_demeure' | 'decheance_terme'; noticeChannel: 'lrar' | 'huissier' | 'email_certifie'; legalDelayDays: number }) =>
+      postJson(`/api/contentieux/pre-litigation/${id}/draft-notice`, payload),
+    validateSendNotice: async (id: string, payload: { editedSubject?: string; editedBody?: string; noticeChannel?: string }) =>
+      postJson(`/api/contentieux/pre-litigation/${id}/validate-send`, payload),
+    simulateProtocol: async (id: string, payload: { downPayment: number; installmentCount: number; interestWaiverPct: number; activate: boolean }) =>
+      postJson(`/api/contentieux/pre-litigation/${id}/protocol`, payload),
+    recordProtocolEvent: async (id: string, event: 'honorer' | 'rupture') =>
+      postJson(`/api/contentieux/pre-litigation/${id}/protocol-event`, { event }, 'PATCH'),
+
+    // 4. Actions juridiques
+    createAction: async (payload: any) => postJson('/api/contentieux/actions', payload),
+    updateAction: async (id: string, payload: any) => postJson(`/api/contentieux/actions/${id}`, payload, 'PATCH'),
+    relanceAuxiliary: async (id: string) => postJson(`/api/contentieux/actions/${id}/relance-auxiliary`, {}),
+    recommendNextActionAi: async (litigationCaseId: string) =>
+      postJson('/api/contentieux/actions/ai-recommend', { litigationCaseId }),
+
+    // 5. Documents juridiques
+    createDocument: async (payload: any) => postJson('/api/contentieux/documents', payload),
+    runDocumentOcr: async (id: string) => postJson(`/api/contentieux/documents/${id}/ocr-analyze`, {}),
+    generateLegalTemplate: async (payload: { litigationCaseId: string; templateType: 'injonction_payer' | 'bordereau_pieces' | 'protocole_transactionnel' | 'mainlevee_attestation' }) =>
+      postJson('/api/contentieux/documents/generate-template', payload),
+    getPleadingDossier: async (caseId: string) => getJson(`/api/contentieux/documents/plaidoyer/${caseId}`),
+
+    // 6. Garanties & cautions
+    createGuarantee: async (payload: any) => postJson('/api/contentieux/guarantees', payload),
+    callGuarantor: async (id: string) => postJson(`/api/contentieux/guarantees/${id}/call`, {}),
+    seizeGuarantee: async (id: string, note?: string) => postJson(`/api/contentieux/guarantees/${id}/seize`, { note }),
+    realizeGuarantee: async (id: string, payload: { proceedsAmountTnd: number; reference?: string; channel?: string }) => {
+      const r = await postJson(`/api/contentieux/guarantees/${id}/realize`, payload);
+      notifyRecouvrementUpdated();
+      return r;
+    },
+    releaseGuarantee: async (id: string) => postJson(`/api/contentieux/guarantees/${id}/release`, {}),
+
+    // 7. Frais contentieux
+    createFee: async (payload: any) => postJson('/api/contentieux/fees', payload),
+    validateFee: async (id: string, action: 'approve' | 'pay' | 'reject') =>
+      postJson(`/api/contentieux/fees/${id}/validate`, { action }),
+    runFeeAiAudit: async (id: string) => postJson(`/api/contentieux/fees/${id}/ai-audit`, {}),
   },
 
   relances: {
@@ -223,6 +290,26 @@ export const api = {
     },
     draftRelanceAi: async (payload: { dossierId: string; channel?: string; segment?: string; behavioralProfile?: string }) =>
       postJson('/api/recouvrement/ai/draft-relance', payload),
+  },
+
+  incentives: {
+    getDashboard: async (params?: Record<string, string>) => {
+      const query = new URLSearchParams(params || {}).toString();
+      return getJson(`/api/incentives/dashboard${query ? `?${query}` : ''}`);
+    },
+    getRules: async () => getJson('/api/incentives/rules'),
+    updateRules: async (roleType: string, rule: any) => postJson('/api/incentives/rules', { roleType, rule }, 'PUT'),
+    simulate: async (payload: any) => postJson('/api/incentives/simulate', payload),
+    approveStatement: async (stakeholderId: string, period: string, comment?: string) =>
+      postJson(`/api/incentives/statements/${encodeURIComponent(stakeholderId)}/approve`, { period, comment }),
+    exportCsv: async (params?: Record<string, string>) => {
+      const query = new URLSearchParams(params || {}).toString();
+      const res = await request(`/api/incentives/export${query ? `?${query}` : ''}`);
+      if (!res.ok) throw new Error('Export CSV des relevés impossible');
+      return res.text();
+    },
+    runAiCoach: async (stakeholderId: string, period: string) =>
+      postJson('/api/incentives/ai-coach', { stakeholderId, period }),
   }
 };
 
@@ -231,3 +318,4 @@ export function notifyRecouvrementUpdated() {
     window.dispatchEvent(new CustomEvent('recovai:recouvrement-updated'));
   }
 }
+

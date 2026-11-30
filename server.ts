@@ -21,6 +21,7 @@ import enterpriseSecurityRouter from './server/routes/enterpriseSecurity';
 import supabaseCompatRouter from './server/routes/supabaseCompat';
 import exportRouter from './server/routes/export';
 import recouvrementRouter from './server/routes/recouvrement';
+import incentivesRouter from './server/routes/incentives';
 
 // Durcissement lot P0 (voir docs/ANALYSE-PRESENTATION-INSTITUTIONS-FINANCIERES.md)
 import { requireAuth, rateLimit } from './server/auth';
@@ -80,6 +81,7 @@ export async function createApp(): Promise<import('express').Express> {
   app.use('/api/integrations', requireAuth, integrationsRouter);
   app.use('/api/enterprise', requireAuth, enterpriseSecurityRouter);
   app.use('/api/export', requireAuth, exportRouter);
+  app.use('/api/incentives', requireAuth, incentivesRouter);
 
   // Supabase PostgREST compatibility layer — protégée également.
   app.use('/rest/v1', requireAuth, supabaseCompatRouter);

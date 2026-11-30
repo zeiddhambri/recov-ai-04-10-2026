@@ -9,7 +9,7 @@ import {
   Zap, Sliders, Smartphone, Workflow,
   Users, Settings, Cable, Database, KeyRound,
   ShieldCheck, LogOut, ChevronDown, ChevronRight,
-  Brain, Moon, Sun, Monitor
+  Brain, Moon, Sun, Monitor, Award
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
@@ -40,6 +40,7 @@ const sidebarGroups: SidebarGroup[] = [
       { name: 'Tableau de bord global', icon: LayoutDashboard, path: '/pilotage/tableau-de-bord-global' },
       { name: 'Indicateurs recouvrement', icon: BarChart3, path: '/pilotage/indicateurs-recouvrement' },
       { name: 'Indicateurs contentieux', icon: PieChart, path: '/pilotage/indicateurs-contentieux' },
+      { name: 'KPIs & Incentives', icon: Award, path: '/pilotage/kpis-incentives' },
       { name: 'Rapports', icon: FileText, path: '/pilotage/rapports' }
     ]
   },

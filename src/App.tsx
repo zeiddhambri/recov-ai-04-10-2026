@@ -40,6 +40,7 @@ import Workflows from "./pages/Workflows";
 import TableauDeBordGlobal from "./pages/pilotage/TableauDeBordGlobal";
 import IndicateursRecouvrement from "./pages/pilotage/IndicateursRecouvrement";
 import IndicateursContentieux from "./pages/pilotage/IndicateursContentieux";
+import KpisIncentives from "./pages/pilotage/KpisIncentives";
 import Rapports from "./pages/pilotage/Rapports";
 import CreditIfrs9 from "./pages/CreditIfrs9";
 import Client360 from "./pages/Client360";
@@ -73,6 +74,7 @@ const App = () => (
               <Route path="/analytics" element={<Navigate to="/pilotage/indicateurs-recouvrement" replace />} />
               <Route path="/pilotage/indicateurs-recouvrement" element={<IndicateursRecouvrement />} />
               <Route path="/pilotage/indicateurs-contentieux" element={<IndicateursContentieux />} />
+              <Route path="/pilotage/kpis-incentives" element={<KpisIncentives />} />
               
               <Route path="/litigation" element={<Litigation />} />
               <Route path="/litigation/:id" element={<LitigationDetail />} />
